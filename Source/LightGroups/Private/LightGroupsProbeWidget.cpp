@@ -1098,11 +1098,6 @@ bool ULightGroupsProbeWidget::UpdateFixtureEditLock(UFGInteractWidget& Window, A
     {
         DisableControl(Window.GetWidgetFromName(Name));
     }
-    if (UUserWidget* Clipboard = Cast<UUserWidget>(Window.GetWidgetFromName(TEXT("mCopyPasteButtons"))))
-    {
-        DisableControl(Clipboard->GetWidgetFromName(TEXT("mPasteButton")));
-    }
-
     UTextBlock* Message = GroupControlMessage.Get();
     if (!Message)
     {

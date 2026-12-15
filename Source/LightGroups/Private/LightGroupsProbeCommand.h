@@ -35,6 +35,7 @@ public:
     int32 GetAssignedGroup(AFGBuildableLightSource& Light) const;
     const TMap<int32, FLightGroupsSavedGroup>& GetGroups() const;
     bool AssignGroup(AFGBuildableLightSource& Light, int32 GroupId);
+    void AssignCopiedGroup(AFGBuildableLightSource& Light, int32 GroupId);
     bool SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error);
     bool DeleteGroup(int32 GroupId);
     FText GetControllingGroupName(AFGBuildableLightSource& Light) const;

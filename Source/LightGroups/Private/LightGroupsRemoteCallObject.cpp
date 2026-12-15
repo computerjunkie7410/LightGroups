@@ -63,35 +63,66 @@ void ULightGroupsRemoteCallObject::GetLifetimeReplicatedProps(TArray<FLifetimePr
     DOREPLIFETIME(ULightGroupsRemoteCallObject, bReplicated);
 }
 
-void ULightGroupsRemoteCallObject::Server_AssignGroup_Implementation(
-    AFGBuildableLightSource* Fixture, int32 ExpectedGroupId, int32 GroupId)
+ALightGroupsProbeCommand* ULightGroupsRemoteCallObject::GetFixtureAssignmentProbe(
+    AFGBuildableLightSource* Fixture, int32 ExpectedGroupId)
 {
     AFGCharacterPlayer* Character = GetOwnerPlayerCharacter();
-    UWorld* World = GetWorld();
-    if (!World || !IsValid(Character) || !IsValid(Fixture) || Fixture->GetWorld() != World || Fixture->GetIsDismantled()
+    ALightGroupsProbeState* State = GetEditableState();
+    if (!State || !IsValid(Character) || !IsValid(Fixture) || Fixture->GetWorld() != GetWorld() || Fixture->GetIsDismantled()
         || !Fixture->GetClass()->GetOutermost()->GetName().StartsWith(TEXT("/Game/FactoryGame/")))
     {
         Client_AssignmentRejected(LOCTEXT("UnavailableFixture", "This light is no longer available."));
-        return;
+        return nullptr;
     }
     const FBox Bounds = Fixture->GetComponentsBoundingBox();
     if (!Bounds.IsValid || Bounds.ComputeSquaredDistanceToPoint(Character->GetPawnViewLocation())
         > FMath::Square(Character->GetUseDistance()))
     {
         Client_AssignmentRejected(LOCTEXT("OutOfReach", "Move closer to the light and try again."));
-        return;
+        return nullptr;
     }
-    ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(*World);
-    const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*World);
-    if (State && State->GetFixtureMembership(*Fixture).GroupId != ExpectedGroupId)
+    if (State->GetFixtureMembership(*Fixture).GroupId != ExpectedGroupId)
     {
         Client_AssignmentRejected(LOCTEXT("StaleAssignment", "This light's assignment changed. Check its current group and try again."));
-        return;
+        return nullptr;
     }
-    if (!Probe || !Probe->AssignGroup(*Fixture, GroupId))
+    ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(*GetWorld());
+    if (!Probe)
+    {
+        Client_AssignmentRejected(LOCTEXT("Unavailable", "Light Groups is unavailable in this world."));
+    }
+    return Probe;
+}
+
+void ULightGroupsRemoteCallObject::Server_AssignGroup_Implementation(
+    AFGBuildableLightSource* Fixture, int32 ExpectedGroupId, int32 GroupId)
+{
+    ALightGroupsProbeCommand* Probe = GetFixtureAssignmentProbe(Fixture, ExpectedGroupId);
+    if (Probe && !Probe->AssignGroup(*Fixture, GroupId))
     {
         Client_AssignmentRejected(LOCTEXT("UnavailableGroup", "This light group is no longer available."));
     }
+}
+
+void ULightGroupsRemoteCallObject::Server_PasteLightSettings_Implementation(
+    AFGBuildableLightSource* Fixture, int32 ExpectedGroupId, int32 GroupId, FLightSourceControlData ControlData)
+{
+    ALightGroupsProbeCommand* Probe = GetFixtureAssignmentProbe(Fixture, ExpectedGroupId);
+    if (!Probe)
+    {
+        return;
+    }
+
+    const AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld());
+    if (!Buildables || ControlData.ColorSlotIndex < 0 || ControlData.ColorSlotIndex >= Buildables->GetNumBuildableLightColorSlots()
+        || !FMath::IsFinite(ControlData.Intensity) || ControlData.Intensity < 0.f || ControlData.Intensity > 1.f)
+    {
+        Client_AssignmentRejected(LOCTEXT("InvalidClipboard", "The copied light settings are unavailable."));
+        return;
+    }
+
+    Probe->AssignCopiedGroup(*Fixture, GroupId);
+    Fixture->SetLightControlData(ControlData);
 }
 
 void ULightGroupsRemoteCallObject::Client_AssignmentRejected_Implementation(const FText& Reason)

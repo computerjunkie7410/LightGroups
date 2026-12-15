@@ -268,6 +268,11 @@ bool ALightGroupsProbeCommand::AssignGroup(AFGBuildableLightSource& Light, int32
     return true;
 }
 
+void ALightGroupsProbeCommand::AssignCopiedGroup(AFGBuildableLightSource& Light, int32 GroupId)
+{
+    AssignGroup(Light, GetGroups().Contains(GroupId) ? GroupId : 0);
+}
+
 bool ALightGroupsProbeCommand::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error)
 {
     ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());

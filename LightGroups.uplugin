@@ -1,8 +1,8 @@
 {
     "FileVersion": 3,
     "Version": 1,
-    "VersionName": "1.0.0-dev.0.0.51",
-    "SemVersion": "1.0.0-dev.0.0.51",
+    "VersionName": "1.0.0-dev.0.0.54",
+    "SemVersion": "1.0.0-dev.0.0.54",
     "FriendlyName": "Light Groups",
     "Description": "Feasibility preview for grouping existing factory lights.",
     "Category": "Buildings",

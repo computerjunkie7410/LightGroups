@@ -8,6 +8,8 @@ Use the fixture's **Group** dropdown to assign a group. Select **Clear** beside 
 
 The light window's top **Preview** orb and color bar show the fixture's effective color. On **Panel Priority**, a covered light keeps its group membership and uses the game's normal fixture and panel controls.
 
+Middle-click a light to sample it, then place a copy to keep its group assignment. **Copy Settings** and **Paste Settings** also transfer the assignment between lights. Pasting settings from an unassigned light or from a group that has since been deleted clears the destination's group.
+
 To inspect a light in single-player, aim at it and enter `/lgprobe inspect` in chat. Enter `/lgprobe` for the available commands.
 
 While a group controls a fixture, the editing controls are grayed out and the active group is shown across the color presets. You can still change its assignment from Configure. The game log records the fixture's settings before and after each assignment change.
