@@ -1,11 +1,16 @@
 #include "LightGroupsProbeState.h"
 
+#include "Buildables/FGBuildableLightSource.h"
 #include "Engine/World.h"
 #include "FGBuildableSubsystem.h"
 #include "LightGroupsProbeCommand.h"
+#include "Net/UnrealNetwork.h"
 #include "Subsystem/SubsystemActorManager.h"
+#include "TimerManager.h"
 
 #define LOCTEXT_NAMESPACE "LightGroupsState"
+
+TMulticastDelegate<void(UWorld&)> ALightGroupsProbeState::OnRemoteStateChanged;
 
 const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeState::DefaultGroups()
 {
@@ -18,6 +23,8 @@ const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeState::DefaultGroups
 
 ALightGroupsProbeState::ALightGroupsProbeState() : Groups(DefaultGroups())
 {
+    ReplicationPolicy = ESubsystemReplicationPolicy::SpawnOnServer_Replicate;
+    bAlwaysRelevant = true;
 }
 
 ALightGroupsProbeState* ALightGroupsProbeState::Find(UWorld& World)
@@ -28,7 +35,62 @@ ALightGroupsProbeState* ALightGroupsProbeState::Find(UWorld& World)
 
 bool ALightGroupsProbeState::CanEditSavedState() const
 {
-    return HasAuthority() && GetNetMode() == NM_Standalone && SchemaVersion == CurrentSchemaVersion;
+    return HasAuthority() && SchemaVersion == CurrentSchemaVersion;
+}
+
+void ALightGroupsProbeState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ALightGroupsProbeState, RemoteState);
+}
+
+void ALightGroupsProbeState::QueueRemoteStateUpdate()
+{
+    if (GetNetMode() != NM_Standalone && !bRemoteUpdateQueued && !GetWorld()->bIsTearingDown)
+    {
+        bRemoteUpdateQueued = true;
+        GetWorldTimerManager().SetTimerForNextTick(this, &ALightGroupsProbeState::PublishRemoteState);
+    }
+}
+
+void ALightGroupsProbeState::PublishRemoteState()
+{
+    bRemoteUpdateQueued = false;
+    if (GetNetMode() == NM_Standalone || !CanEditSavedState() || GetWorld()->bIsTearingDown)
+    {
+        return;
+    }
+    MigrateLegacyPresets();
+    TMap<int32, int32> MemberCounts;
+    RemoteState.Memberships.Reset(LoadedMembers.Num());
+    for (const auto& [Path, Membership] : Memberships)
+    {
+        if (Membership.GroupId != 0)
+        {
+            ++MemberCounts.FindOrAdd(Membership.GroupId);
+            if (AFGBuildableLightSource* Fixture = LoadedMembers.FindRef(Path).Get())
+            {
+                RemoteState.Memberships.Add({Fixture, Membership.GroupId, Membership.bGroupApplied});
+            }
+        }
+    }
+    RemoteState.Groups.Reset(Groups.Num());
+    for (const auto& [Id, Group] : Groups)
+    {
+        RemoteState.Groups.Add({Id, Group, MemberCounts.FindRef(Id)});
+    }
+    RemoteState.bReady = true;
+    ForceNetUpdate();
+}
+
+void ALightGroupsProbeState::OnRep_RemoteState()
+{
+    Groups.Reset();
+    for (const FLightGroupsReplicatedGroup& Group : RemoteState.Groups)
+    {
+        Groups.Add(Group.Id, Group.Settings);
+    }
+    OnRemoteStateChanged.Broadcast(*GetWorld());
 }
 
 const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeState::GetGroups()
@@ -83,20 +145,71 @@ void ALightGroupsProbeState::SetPanelPriority(bool bNewPanelPriority)
     }
 }
 
-void ALightGroupsProbeState::SetMembership(const FString& FixturePath, const FLightGroupsSavedMembership& Membership)
+FLightGroupsSavedMembership ALightGroupsProbeState::GetFixtureMembership(const AFGBuildableLightSource& Fixture) const
+{
+    if (HasAuthority())
+    {
+        return Memberships.FindRef(Fixture.GetPathName());
+    }
+    const FLightGroupsReplicatedMembership* Member = RemoteState.Memberships.FindByPredicate(
+        [&Fixture](const FLightGroupsReplicatedMembership& Entry) { return Entry.Fixture == &Fixture; });
+    return Member ? FLightGroupsSavedMembership{ELightGroupsProbeGroup::None, Member->GroupId, Member->bGroupApplied}
+        : FLightGroupsSavedMembership{};
+}
+
+void ALightGroupsProbeState::SetMembership(AFGBuildableLightSource& Fixture, const FLightGroupsSavedMembership& Membership)
 {
     if (!CanEditSavedState())
     {
         return;
     }
+    const FString FixturePath = Fixture.GetPathName();
     if (Membership.GroupId == 0 && !Membership.bGroupApplied)
     {
-        Memberships.Remove(FixturePath);
+        ForgetFixture(Fixture);
+        if (Memberships.Remove(FixturePath) != 0)
+        {
+            QueueRemoteStateUpdate();
+        }
     }
     else
     {
-        Memberships.Add(FixturePath, Membership);
+        if (Membership.GroupId != 0 && LoadedMembers.FindRef(FixturePath).Get() != &Fixture)
+        {
+            LoadedMembers.Add(FixturePath, &Fixture);
+            QueueRemoteStateUpdate();
+        }
+        const FLightGroupsSavedMembership* Previous = Memberships.Find(FixturePath);
+        if (!Previous || Previous->GroupId != Membership.GroupId || Previous->bGroupApplied != Membership.bGroupApplied)
+        {
+            Memberships.Add(FixturePath, Membership);
+            QueueRemoteStateUpdate();
+        }
     }
+}
+
+void ALightGroupsProbeState::ForgetFixture(const AFGBuildableLightSource& Fixture)
+{
+    if (LoadedMembers.Remove(Fixture.GetPathName()) != 0)
+    {
+        QueueRemoteStateUpdate();
+    }
+}
+
+int32 ALightGroupsProbeState::CountAssignedLights(int32 GroupId) const
+{
+    if (!HasAuthority())
+    {
+        const FLightGroupsReplicatedGroup* Group = RemoteState.Groups.FindByPredicate(
+            [GroupId](const FLightGroupsReplicatedGroup& Entry) { return Entry.Id == GroupId; });
+        return Group ? Group->MemberCount : 0;
+    }
+    int32 Count = 0;
+    for (const auto& [Path, Membership] : Memberships)
+    {
+        Count += Membership.GroupId == GroupId;
+    }
+    return Count;
 }
 
 bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error)
@@ -131,11 +244,14 @@ bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Gr
         Error = LOCTEXT("InvalidSettings", "Enter valid color and brightness settings.");
         return false;
     }
+    Group.Revision = Existing ? Existing->Revision + 1 : 1;
+    Group.Color = FLinearColor::White;
     if (GroupId == 0)
     {
         GroupId = NextGroupId++;
     }
     Groups.Add(GroupId, MoveTemp(Group));
+    QueueRemoteStateUpdate();
     UE_LOG(LogLightGroupsProbe, Display, TEXT("Saved light group %d: %s"), GroupId, *Groups.FindChecked(GroupId).Name);
     return true;
 }
@@ -150,6 +266,7 @@ bool ALightGroupsProbeState::DeleteGroup(int32 GroupId)
     {
         if (It.Value().GroupId == GroupId)
         {
+            LoadedMembers.Remove(It.Key());
             if (It.Value().bGroupApplied)
             {
                 // A streamed-out fixture still needs its native settings restored when it returns.
@@ -161,6 +278,7 @@ bool ALightGroupsProbeState::DeleteGroup(int32 GroupId)
             }
         }
     }
+    QueueRemoteStateUpdate();
     UE_LOG(LogLightGroupsProbe, Display, TEXT("Deleted light group %d"), GroupId);
     return true;
 }

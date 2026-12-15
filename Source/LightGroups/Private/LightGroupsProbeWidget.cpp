@@ -1,4 +1,6 @@
 #include "LightGroupsProbeWidget.h"
+#include "LightGroupsRemoteCallObject.h"
+#include "FGPlayerController.h"
 
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
@@ -409,7 +411,7 @@ TSharedRef<SWidget> ULightGroupsProbeWidget::RebuildWidget()
 void ULightGroupsProbeWidget::NativeConstruct()
 {
     Super::NativeConstruct();
-    if (!GetWorld() || GetWorld()->GetNetMode() != NM_Standalone || !Cast<AFGBuildableLightSource>(GetTarget()))
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer || !Cast<AFGBuildableLightSource>(GetTarget()))
     {
         SetVisibility(ESlateVisibility::Collapsed);
         return;
@@ -417,6 +419,10 @@ void ULightGroupsProbeWidget::NativeConstruct()
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     UE_LOG(LogLightGroupsProbe, Display, TEXT("Configure widget %s constructed for %s"), *GetName(), *GetNameSafe(GetTarget()));
     LightChangedHandle = LightGroupsProbe::OnLightChanged.AddUObject(this, &ULightGroupsProbeWidget::RefreshLightState);
+    if (GetWorld()->GetNetMode() == NM_Client)
+    {
+        RemoteStateHandle = ALightGroupsProbeState::OnRemoteStateChanged.AddUObject(this, &ULightGroupsProbeWidget::RefreshRemoteState);
+    }
     QueuePreviewUpdate();
     ManagerSetupAttempts = 0;
     ManagerSetupHandle = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ULightGroupsProbeWidget::InstallManagerTab);
@@ -868,6 +874,7 @@ void ULightGroupsProbeWidget::RefreshManagerDraft()
         return;
     }
     Canvas->SetVisibility(Draft ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Hidden);
+    Canvas->SetIsEnabled(ManagerWidget && ManagerWidget->CanEditGroups());
     if (UFGInteractWidget* Window = Draft ? DraftWindow.Get() : nullptr)
     {
         FLightSourceControlData Data;
@@ -984,6 +991,8 @@ void ULightGroupsProbeWidget::NativeDestruct()
     RemoveManagerTab();
     LightGroupsProbe::OnLightChanged.Remove(LightChangedHandle);
     LightChangedHandle.Reset();
+    ALightGroupsProbeState::OnRemoteStateChanged.Remove(RemoteStateHandle);
+    RemoteStateHandle.Reset();
     ReleaseFixtureEditLock();
     if (UTextBlock* Message = GroupControlMessage.Get())
     {
@@ -1006,6 +1015,18 @@ void ULightGroupsProbeWidget::RefreshLightState(const AFGBuildableLightSource& L
 {
     if (!bRefreshingVanillaControls && GetTarget() == &Light)
     {
+        QueuePreviewUpdate();
+    }
+}
+
+void ULightGroupsProbeWidget::RefreshRemoteState(UWorld& World)
+{
+    if (&World == GetWorld())
+    {
+        if (ManagerWidget)
+        {
+            ManagerWidget->RefreshGroups();
+        }
         QueuePreviewUpdate();
     }
 }
@@ -1039,7 +1060,21 @@ bool ULightGroupsProbeWidget::UpdateFixtureEditLock(UFGInteractWidget& Window, A
 {
     UWorld* World = GetWorld();
     ALightGroupsProbeCommand* Probe = World ? ALightGroupsProbeCommand::Find(*World) : nullptr;
-    const FText Group = Probe ? Probe->GetControllingGroupName(Light) : FText::GetEmpty();
+    FText Group = Probe ? Probe->GetControllingGroupName(Light) : FText::GetEmpty();
+    if (World && World->GetNetMode() == NM_Client)
+    {
+        if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*World); State && State->HasRemoteState())
+        {
+            const FLightGroupsSavedMembership Member = State->GetFixtureMembership(Light);
+            if (Member.bGroupApplied)
+            {
+                if (const FLightGroupsSavedGroup* Settings = State->GetGroups().Find(Member.GroupId))
+                {
+                    Group = FText::FromString(Settings->Name);
+                }
+            }
+        }
+    }
     if (Group.IsEmpty())
     {
         ReleaseFixtureEditLock();
@@ -1178,14 +1213,15 @@ void ULightGroupsProbeWidget::RefreshGroupSelection()
     }
     UWorld* World = GetWorld();
     AFGBuildableLightSource* Light = Cast<AFGBuildableLightSource>(GetTarget());
-    ALightGroupsProbeCommand* Probe = World && Light && World->GetNetMode() == NM_Standalone
-        ? ALightGroupsProbeCommand::Find(*World) : nullptr;
+    ALightGroupsProbeState* State = World && Light ? ALightGroupsProbeState::Find(*World) : nullptr;
+    const bool bReady = State && (World->GetNetMode() == NM_Client ? State->HasRemoteState() : State->CanEditSavedState());
     TMap<FString, int32> Options;
-    const int32 SelectedId = Probe ? Probe->GetAssignedGroup(*Light) : 0;
+    int32 SelectedId = 0;
     FString Selected;
-    if (Probe)
+    if (bReady)
     {
-        for (const auto& Entry : Probe->GetGroups())
+        SelectedId = State->GetFixtureMembership(*Light).GroupId;
+        for (const auto& Entry : State->GetGroups())
         {
             Options.Add(Entry.Value.Name, Entry.Key);
             if (Entry.Key == SelectedId)
@@ -1218,7 +1254,8 @@ void ULightGroupsProbeWidget::RefreshGroupSelection()
             GroupDropdown->SetSelectedOption(Selected);
         }
     }
-    ClearGroupButton->SetIsEnabled(SelectedId != 0);
+    GroupDropdown->SetIsEnabled(bReady);
+    ClearGroupButton->SetIsEnabled(bReady && SelectedId != 0);
 }
 
 void ULightGroupsProbeWidget::OnGroupSelected(FString Selection, ESelectInfo::Type SelectionType)
@@ -1246,11 +1283,23 @@ void ULightGroupsProbeWidget::SetGroupAssignment(int32 GroupId)
 {
     UWorld* World = GetWorld();
     AFGBuildableLightSource* Light = Cast<AFGBuildableLightSource>(GetTarget());
-    if (World && Light && World->GetNetMode() == NM_Standalone)
+    if (World && Light)
     {
-        if (ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(*World))
+        if (World->GetNetMode() != NM_Client)
         {
-            Probe->AssignGroup(*Light, GroupId);
+            if (ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(*World))
+            {
+                Probe->AssignGroup(*Light, GroupId);
+            }
+        }
+        else if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*World); State && State->HasRemoteState())
+        {
+            const UFGInteractWidget* Window = GetTypedOuter<UFGInteractWidget>();
+            AFGPlayerController* Player = Cast<AFGPlayerController>(Window ? Window->GetOwningPlayer() : GetOwningPlayer());
+            if (ULightGroupsRemoteCallObject* Remote = Player ? Player->GetRemoteCallObjectOfClass<ULightGroupsRemoteCallObject>() : nullptr)
+            {
+                Remote->Server_AssignGroup(Light, State->GetFixtureMembership(*Light).GroupId, GroupId);
+            }
         }
     }
     RefreshGroupSelection();

@@ -10,6 +10,7 @@ class UFGPopupWidgetContent;
 class SVerticalBox;
 class SEditableTextBox;
 class ULightGroupsProbeWidget;
+class ULightGroupsRemoteCallObject;
 
 UCLASS()
 class ULightGroupsManagerWidget : public UUserWidget
@@ -18,6 +19,7 @@ class ULightGroupsManagerWidget : public UUserWidget
 
 public:
     static constexpr float GroupListWidth = 178.f;
+    bool CanEditGroups() const;
     void RefreshGroups();
     void SetHost(ULightGroupsProbeWidget* Widget);
     TSharedRef<SWidget> BuildFooter(float ControlScale, float DropdownHeight, FSlateFontInfo MenuFont, FSlateFontInfo ActionFont);
@@ -35,10 +37,18 @@ protected:
     void ReleaseSlateResources(bool bReleaseChildren) override;
 
 private:
+    enum class EGroupOperation { Save, Delete, Preset };
     ALightGroupsProbeCommand* GetProbe() const;
+    ALightGroupsProbeState* GetState() const;
+    ULightGroupsRemoteCallObject* GetRemote() const;
+    const TMap<int32, FLightGroupsSavedGroup>* GetVisibleGroups() const;
     void BeginEdit(int32 GroupId);
+    void LoadDraft(int32 GroupId, const FLightGroupsSavedGroup& Group);
     void OnNameChanged(const FText& Text);
     void SaveEdit();
+    int64 BeginRemoteOperation(ULightGroupsRemoteCallObject& Remote, EGroupOperation Operation);
+    void ClearRemoteOperation();
+    void OnRemoteOperationFinished(int64 Id, int32 GroupId, const FLightGroupsSavedGroup& Group, const FText& Reason);
     void OpenDeleteConfirmation();
     UFUNCTION()
     void OnDeletePopupClosed(bool bConfirmed);
@@ -55,8 +65,14 @@ private:
     bool bColorConfirmLabelSet = false;
     bool bColorPopupTargetsDraft = false;
     int32 PendingPresetSlot = INDEX_NONE;
+    FLinearColor OriginalPresetColor;
     FLightGroupsSavedGroup Draft;
     FText Error;
     int32 EditingId = INDEX_NONE;
     int32 DeletingId = INDEX_NONE;
+    int32 DeleteMemberCount = 0;
+    int64 PendingRequestId = 0;
+    EGroupOperation PendingOperation = EGroupOperation::Save;
+    TWeakObjectPtr<ULightGroupsRemoteCallObject> PendingRemote;
+    FDelegateHandle PendingReply;
 };

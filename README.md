@@ -13,3 +13,5 @@ To inspect a light in single-player, aim at it and enter `/lgprobe inspect` in c
 While a group controls a fixture, the editing controls are grayed out and the active group is shown across the color presets. You can still change its assignment from Configure. The game log records the fixture's settings before and after each assignment change.
 
 The development build targets Satisfactory 1.2.6 with Satisfactory Mod Loader 3.12.1.
+
+The dedicated-server preview requires matching Light Groups builds on the server and the Steam client. Use the same Configure and Light Groups tabs to manage groups, assign or clear fixtures, and edit shared presets in a disposable server world. If another player saves a group while you are editing it, select the group again to load its latest settings.

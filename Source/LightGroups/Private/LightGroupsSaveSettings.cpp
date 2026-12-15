@@ -18,7 +18,7 @@ ULightGroupsControlSettingsCategory::ULightGroupsControlSettingsCategory()
 
 bool ULightGroupsSaveSettings::ShouldCreateSubsystem(UObject* Outer) const
 {
-    return !GIsEditor && !IsRunningDedicatedServer() && Super::ShouldCreateSubsystem(Outer);
+    return !GIsEditor && Super::ShouldCreateSubsystem(Outer);
 }
 
 void ULightGroupsSaveSettings::Initialize(FSubsystemCollectionBase& Collection)
@@ -31,8 +31,7 @@ void ULightGroupsSaveSettings::Initialize(FSubsystemCollectionBase& Collection)
     PrioritySetting->DisplayName = LOCTEXT("PriorityLabel", "Control Priority");
     PrioritySetting->ToolTip = LOCTEXT("PriorityHelp",
         "Panel Priority lets connected Lights Control Panels control grouped lights. Group Priority lets the assigned group control them.");
-    PrioritySetting->VisibilityDisqualifiers = static_cast<int64>(ESettingVisiblityDisqualifier::USAD_NotInMainMenu
-        | ESettingVisiblityDisqualifier::USAD_NotOnClient);
+    PrioritySetting->VisibilityDisqualifiers = static_cast<int64>(ESettingVisiblityDisqualifier::USAD_NotInMainMenu);
     PrioritySetting->ApplyType = UFGUserSettingApplyType::StaticClass();
     PrioritySetting->WidgetsToCreate.Emplace(ULightGroupsSettingsCategory::StaticClass(),
         ULightGroupsControlSettingsCategory::StaticClass(), nullptr, 0.0f);

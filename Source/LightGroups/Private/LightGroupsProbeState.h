@@ -4,6 +4,8 @@
 #include "Subsystem/ModSubsystem.h"
 #include "LightGroupsProbeState.generated.h"
 
+class AFGBuildableLightSource;
+
 UENUM()
 enum class ELightGroupsProbeGroup : uint8 { None, A, B };
 
@@ -29,6 +31,10 @@ struct FLightGroupsSavedGroup
     bool bEnabled = true;
     UPROPERTY(SaveGame)
     bool bNightOnly = false;
+
+    // Edits are compared within the current server session.
+    UPROPERTY()
+    int64 Revision = 0;
 };
 
 USTRUCT()
@@ -46,6 +52,45 @@ struct FLightGroupsSavedMembership
     bool bGroupApplied = false;
 };
 
+USTRUCT()
+struct FLightGroupsReplicatedGroup
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    int32 Id = 0;
+    UPROPERTY()
+    FLightGroupsSavedGroup Settings;
+    UPROPERTY()
+    int32 MemberCount = 0;
+};
+
+USTRUCT()
+struct FLightGroupsReplicatedMembership
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TObjectPtr<AFGBuildableLightSource> Fixture;
+    UPROPERTY()
+    int32 GroupId = 0;
+    UPROPERTY()
+    bool bGroupApplied = false;
+};
+
+USTRUCT()
+struct FLightGroupsReplicatedState
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    TArray<FLightGroupsReplicatedGroup> Groups;
+    UPROPERTY()
+    TArray<FLightGroupsReplicatedMembership> Memberships;
+    UPROPERTY()
+    bool bReady = false;
+};
+
 UCLASS()
 class ALightGroupsProbeState : public AModSubsystem, public IFGSaveInterface
 {
@@ -54,11 +99,18 @@ class ALightGroupsProbeState : public AModSubsystem, public IFGSaveInterface
 public:
     ALightGroupsProbeState();
     static ALightGroupsProbeState* Find(UWorld& World);
+    static TMulticastDelegate<void(UWorld&)> OnRemoteStateChanged;
+    void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+    void PublishRemoteState();
+    bool HasRemoteState() const { return RemoteState.bReady; }
     bool CanEditSavedState() const;
     bool IsPanelPriority() const { return bPanelPriority; }
     void SetPanelPriority(bool bNewPanelPriority);
     const TMap<FString, FLightGroupsSavedMembership>& GetMemberships() const { return Memberships; }
-    void SetMembership(const FString& FixturePath, const FLightGroupsSavedMembership& Membership);
+    FLightGroupsSavedMembership GetFixtureMembership(const AFGBuildableLightSource& Fixture) const;
+    int32 CountAssignedLights(int32 GroupId) const;
+    void SetMembership(AFGBuildableLightSource& Fixture, const FLightGroupsSavedMembership& Membership);
+    void ForgetFixture(const AFGBuildableLightSource& Fixture);
     const TMap<int32, FLightGroupsSavedGroup>& GetGroups();
     static const TMap<int32, FLightGroupsSavedGroup>& DefaultGroups();
     bool SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error);
@@ -73,7 +125,15 @@ public:
 private:
     static constexpr int32 CurrentSchemaVersion = 2;
     void MigrateLegacyPresets();
+    void QueueRemoteStateUpdate();
+    UFUNCTION()
+    void OnRep_RemoteState();
+    bool bRemoteUpdateQueued = false;
     bool bLegacyPresetsPending = false;
+    TMap<FString, TWeakObjectPtr<AFGBuildableLightSource>> LoadedMembers;
+
+    UPROPERTY(ReplicatedUsing = OnRep_RemoteState)
+    FLightGroupsReplicatedState RemoteState;
 
     UPROPERTY(SaveGame)
     int32 SchemaVersion = CurrentSchemaVersion;

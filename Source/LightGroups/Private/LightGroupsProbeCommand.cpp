@@ -127,6 +127,7 @@ void ALightGroupsProbeCommand::RestoreLoadedMemberships()
             RestoreFixtureMembership(*Light);
         }
     }
+    State->PublishRemoteState();
 }
 
 void ALightGroupsProbeCommand::OnControlPriorityChanged(FString, FVariant Value)
@@ -195,11 +196,15 @@ void ALightGroupsProbeCommand::ForgetLight(AFGBuildableLightSource& Light, EEndP
             *Light.GetPathName(), *Light.GetActorLocation().ToString(), *UEnum::GetValueAsString(Reason), Light.GetIsDismantled());
     }
     Members.Remove(&Light);
-    if (Reason == EEndPlayReason::Destroyed && Light.GetIsDismantled())
+    if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld()))
     {
-        if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld()))
+        if (Reason == EEndPlayReason::Destroyed && Light.GetIsDismantled())
         {
-            State->SetMembership(Light.GetPathName(), {});
+            State->SetMembership(Light, {});
+        }
+        else
+        {
+            State->ForgetFixture(Light);
         }
     }
 }
@@ -236,20 +241,14 @@ const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeCommand::GetGroups()
 
 bool ALightGroupsProbeCommand::AssignGroup(AFGBuildableLightSource& Light, int32 GroupId)
 {
-    if (!HasAuthority() || Light.GetWorld() != GetWorld() || Light.GetIsDismantled()
+    const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
+    if (!HasAuthority() || !State || !State->CanEditSavedState()
+        || Light.GetWorld() != GetWorld() || Light.GetIsDismantled()
         || (GroupId != 0 && !GetGroups().Contains(GroupId)))
     {
         return false;
     }
-    if (GetNetMode() == NM_Standalone)
-    {
-        const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
-        if (!State || !State->CanEditSavedState())
-        {
-            return false;
-        }
-        RestoreFixtureMembership(Light);
-    }
+    RestoreFixtureMembership(Light);
 
     if (GetAssignedGroup(Light) == GroupId)
     {
@@ -285,23 +284,6 @@ bool ALightGroupsProbeCommand::SaveGroup(int32& GroupId, FLightGroupsSavedGroup 
         }
     }
     return true;
-}
-
-int32 ALightGroupsProbeCommand::CountAssignedLights(int32 GroupId) const
-{
-    const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
-    int32 Count = 0;
-    if (State && GroupId > 0)
-    {
-        for (const auto& Entry : State->GetMemberships())
-        {
-            if (Entry.Value.GroupId == GroupId)
-            {
-                ++Count;
-            }
-        }
-    }
-    return Count;
 }
 
 bool ALightGroupsProbeCommand::DeleteGroup(int32 GroupId)
@@ -342,12 +324,8 @@ FText ALightGroupsProbeCommand::GetControllingGroupName(AFGBuildableLightSource&
 
 bool ALightGroupsProbeCommand::IsPanelPriority() const
 {
-    if (GetNetMode() == NM_Standalone)
-    {
-        const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
-        return !State || !State->CanEditSavedState() || State->IsPanelPriority();
-    }
-    return bSessionPanelPriority;
+    const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
+    return !State || !State->CanEditSavedState() || State->IsPanelPriority();
 }
 
 FString ALightGroupsProbeCommand::DescribeAssignment(AFGBuildableLightSource& Light) const
@@ -422,7 +400,7 @@ void ALightGroupsProbeCommand::Reconcile(AFGBuildableLightSource& Light, FMember
     }
     if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld()))
     {
-        State->SetMembership(Light.GetPathName(), Member);
+        State->SetMembership(Light, Member);
     }
 }
 
@@ -530,7 +508,7 @@ EExecutionStatus ALightGroupsProbeCommand::ExecuteOnTarget(const FString& Operat
     const bool bAssign = Operation == TEXT("group-a") || Operation == TEXT("group-b");
     const bool bUnassign = Operation == TEXT("unassign");
     const bool bChangePriority = Operation == TEXT("panel-priority") || Operation == TEXT("group-priority");
-    if (bChangePriority && GetNetMode() == NM_Standalone)
+    if (bChangePriority)
     {
         Reply(TEXT("Set Control Priority in Mod Savegame Settings > Light Groups."));
         return EExecutionStatus::UNCOMPLETED;
@@ -543,11 +521,6 @@ EExecutionStatus ALightGroupsProbeCommand::ExecuteOnTarget(const FString& Operat
             Reply(TEXT("The selected Light Group is unavailable in this world."));
             return EExecutionStatus::UNCOMPLETED;
         }
-    }
-    else if (bChangePriority)
-    {
-        bSessionPanelPriority = Operation == TEXT("panel-priority");
-        RecheckAssignments();
     }
     else if (Operation == TEXT("handoff"))
     {

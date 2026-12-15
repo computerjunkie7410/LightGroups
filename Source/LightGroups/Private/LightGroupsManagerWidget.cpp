@@ -2,12 +2,14 @@
 
 #include "LightGroupsProbeCommand.h"
 #include "LightGroupsProbeWidget.h"
+#include "LightGroupsRemoteCallObject.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Containers/StringConv.h"
 #include "Engine/World.h"
 #include "FGBlueprintFunctionLibrary.h"
 #include "FGGameState.h"
 #include "FGHUDBase.h"
+#include "FGPlayerController.h"
 #include "FGPopupWidgetContent.h"
 #include "GameFramework/PlayerController.h"
 #include "Styling/CoreStyle.h"
@@ -46,10 +48,47 @@ namespace
     }
 }
 
+bool ULightGroupsManagerWidget::CanEditGroups() const
+{
+    return !PendingReply.IsValid() && (GetProbe() || GetRemote());
+}
+
 ALightGroupsProbeCommand* ULightGroupsManagerWidget::GetProbe() const
 {
     UWorld* World = GetWorld();
-    return World && World->GetNetMode() == NM_Standalone ? ALightGroupsProbeCommand::Find(*World) : nullptr;
+    return World && World->GetNetMode() != NM_Client ? ALightGroupsProbeCommand::Find(*World) : nullptr;
+}
+
+ALightGroupsProbeState* ULightGroupsManagerWidget::GetState() const
+{
+    UWorld* World = GetWorld();
+    ALightGroupsProbeState* State = World ? ALightGroupsProbeState::Find(*World) : nullptr;
+    return State && (World->GetNetMode() == NM_Client ? State->HasRemoteState() : State->CanEditSavedState()) ? State : nullptr;
+}
+
+ULightGroupsRemoteCallObject* ULightGroupsManagerWidget::GetRemote() const
+{
+    UWorld* World = GetWorld();
+    if (!World || World->GetNetMode() != NM_Client || !GetState())
+    {
+        return nullptr;
+    }
+    AFGPlayerController* Player = Cast<AFGPlayerController>(GetOwningPlayer());
+    if (!Player)
+    {
+        Player = Cast<AFGPlayerController>(World->GetFirstPlayerController());
+    }
+    return Player ? Player->GetRemoteCallObjectOfClass<ULightGroupsRemoteCallObject>() : nullptr;
+}
+
+const TMap<int32, FLightGroupsSavedGroup>* ULightGroupsManagerWidget::GetVisibleGroups() const
+{
+    if (ALightGroupsProbeCommand* Probe = GetProbe())
+    {
+        return &Probe->GetGroups();
+    }
+    ALightGroupsProbeState* State = GetState();
+    return State ? &State->GetGroups() : nullptr;
 }
 void ULightGroupsManagerWidget::SetHost(ULightGroupsProbeWidget* Widget)
 {
@@ -72,7 +111,10 @@ TSharedRef<SWidget> ULightGroupsManagerWidget::RebuildWidget()
                 + SVerticalBox::Slot().FillHeight(1.f)
                 [SNew(SScrollBox) + SScrollBox::Slot()[SAssignNew(GroupRows, SVerticalBox)]]
                 + SVerticalBox::Slot().AutoHeight().Padding(2, 4, 2, 2)
-                [Action(LOCTEXT("Add", "+ Add Group"), [this] { BeginEdit(0); })]
+                [
+                    SNew(SBox).IsEnabled_Lambda([this] { return CanEditGroups(); })
+                    [Action(LOCTEXT("Add", "+ Add Group"), [this] { BeginEdit(0); })]
+                ]
             ]
         ];
     RefreshGroups();
@@ -148,7 +190,7 @@ void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor 
     {
         Player = GetWorld()->GetFirstPlayerController();
     }
-    if (!Player || ColorPopup || !GetDraft() || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
+    if (!Player || ColorPopup || !GetDraft() || !CanEditGroups() || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
     {
         return;
     }
@@ -166,6 +208,7 @@ void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor 
         bColorConfirmLabelSet = false;
         bColorPopupTargetsDraft = true;
         PendingPresetSlot = PresetSlot;
+        OriginalPresetColor = InitialColor;
         *StartColor->ContainerPtrToValuePtr<FLinearColor>(ColorPopup) = InitialColor;
         FPopupClosed OnClosed;
         OnClosed.BindDynamic(this, &ULightGroupsManagerWidget::OnColorPopupClosed);
@@ -195,12 +238,21 @@ void ULightGroupsManagerWidget::OnColorPopupClosed(bool bConfirmed)
                 FStructOnScope Data(GetColor);
                 Popup->ProcessEvent(GetColor, Data.GetStructMemory());
                 const FLinearColor Color = *Result->ContainerPtrToValuePtr<FLinearColor>(Data.GetStructMemory());
-                if (UWorld* World = GetWorld(); World && World->GetNetMode() == NM_Standalone)
+                if (ULightGroupsRemoteCallObject* Remote = GetRemote())
+                {
+                    const int64 Id = BeginRemoteOperation(*Remote, EGroupOperation::Preset);
+                    Remote->Server_SetPreset(Id, PendingPresetSlot, OriginalPresetColor, Color);
+                }
+                else if (UWorld* World = GetWorld(); World && World->GetNetMode() != NM_Client)
                 {
                     if (AFGGameState* State = World->GetGameState<AFGGameState>())
                     {
                         State->Server_SetBuildableLightColorSlot(static_cast<uint8>(PendingPresetSlot), Color);
                     }
+                }
+                else
+                {
+                    Error = LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
                 }
                 UE_LOG(LogLightGroupsProbe, Display, TEXT("Confirmed stock color picker for draft %d, shared slot %d: %s"),
                     EditingId, PendingPresetSlot, *Color.ToString());
@@ -233,12 +285,12 @@ void ULightGroupsManagerWidget::RefreshGroups()
         return;
     }
     GroupRows->ClearChildren();
-    const ALightGroupsProbeCommand* Probe = GetProbe();
-    if (!Probe)
+    const TMap<int32, FLightGroupsSavedGroup>* VisibleGroups = GetVisibleGroups();
+    if (!VisibleGroups)
     {
         return;
     }
-    const auto& Groups = Probe->GetGroups();
+    const auto& Groups = *VisibleGroups;
     TArray<int32> Ids;
     Groups.GetKeys(Ids);
     Ids.Sort([&Groups](int32 Left, int32 Right) { return Groups.FindChecked(Left).Name < Groups.FindChecked(Right).Name; });
@@ -262,26 +314,33 @@ void ULightGroupsManagerWidget::RefreshGroups()
 
 void ULightGroupsManagerWidget::BeginEdit(int32 GroupId)
 {
-    CancelEdit();
-    const ALightGroupsProbeCommand* Probe = GetProbe();
-    const FLightGroupsSavedGroup* Group = Probe ? Probe->GetGroups().Find(GroupId) : nullptr;
-    if (GroupId != 0 && !Group)
+    if (!CanEditGroups())
     {
         return;
     }
-    EditingId = GroupId;
-    Draft = Group ? *Group : FLightGroupsSavedGroup{};
-    if (!Group)
+    CancelEdit();
+    const TMap<int32, FLightGroupsSavedGroup>* Groups = GetVisibleGroups();
+    const FLightGroupsSavedGroup* Group = Groups ? Groups->Find(GroupId) : nullptr;
+    if (!Group && GroupId != 0)
     {
-        Draft.Preset = 0;
+        return;
     }
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Opened group draft %d: intensity=%.3f preset=%d"),
-        EditingId, Draft.Intensity, Draft.Preset);
+    FLightGroupsSavedGroup NewDraft;
+    NewDraft.Preset = 0;
+    LoadDraft(GroupId, Group ? *Group : NewDraft);
+}
+
+void ULightGroupsManagerWidget::LoadDraft(int32 GroupId, const FLightGroupsSavedGroup& Group)
+{
+    EditingId = GroupId;
+    Draft = Group;
     if (NameField)
     {
         TGuardValue<bool> Updating(bUpdatingNameField, true);
         NameField->SetText(FText::FromString(Draft.Name));
     }
+    UE_LOG(LogLightGroupsProbe, Display, TEXT("Opened group draft %d: intensity=%.3f preset=%d"),
+        EditingId, Draft.Intensity, Draft.Preset);
     NotifyDraftChanged();
 }
 
@@ -309,8 +368,14 @@ void ULightGroupsManagerWidget::OnNameChanged(const FText& Text)
 
 void ULightGroupsManagerWidget::SaveEdit()
 {
-    if (!NameField || EditingId == INDEX_NONE) { return; }
+    if (!NameField || EditingId == INDEX_NONE || PendingReply.IsValid()) { return; }
     Draft.Name = NameField->GetText().ToString();
+    if (ULightGroupsRemoteCallObject* Remote = GetRemote())
+    {
+        const int64 Id = BeginRemoteOperation(*Remote, EGroupOperation::Save);
+        Remote->Server_SaveGroup(Id, EditingId, Draft);
+        return;
+    }
     Error = LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
     if (ALightGroupsProbeCommand* Probe = GetProbe(); Probe && Probe->SaveGroup(EditingId, Draft, Error))
     {
@@ -321,20 +386,20 @@ void ULightGroupsManagerWidget::SaveEdit()
 
 void ULightGroupsManagerWidget::OpenDeleteConfirmation()
 {
-    const ALightGroupsProbeCommand* Probe = GetProbe();
-    const FLightGroupsSavedGroup* Group = Probe ? Probe->GetGroups().Find(EditingId) : nullptr;
+    ALightGroupsProbeState* State = GetState();
+    const FLightGroupsSavedGroup* Group = State ? State->GetGroups().Find(EditingId) : nullptr;
     APlayerController* Player = GetOwningPlayer();
     if (!Player && GetWorld())
     {
         Player = GetWorld()->GetFirstPlayerController();
     }
-    if (!Group || !Player || DeletingId != INDEX_NONE || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
+    if (!Group || !Player || !CanEditGroups() || DeletingId != INDEX_NONE || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
     {
         return;
     }
 
     const FText Name = FText::FromString(Group->Name);
-    const int32 Count = Probe->CountAssignedLights(EditingId);
+    const int32 Count = State->CountAssignedLights(EditingId);
     const FText Message = Count > 0
         ? FText::Format(LOCTEXT("DeleteAssignedGroup",
             "{0} {0}|plural(one=light is,other=lights are) currently assigned to {1}. Are you sure you want to delete this group?\n\n"
@@ -343,6 +408,7 @@ void ULightGroupsManagerWidget::OpenDeleteConfirmation()
         : FText::Format(LOCTEXT("DeleteEmptyGroup", "Are you sure you want to delete {0}?"), Name);
     Error = FText::GetEmpty();
     DeletingId = EditingId;
+    DeleteMemberCount = Count;
     FPopupClosed OnClosed;
     OnClosed.BindDynamic(this, &ULightGroupsManagerWidget::OnDeletePopupClosed);
     UFGBlueprintFunctionLibrary::AddPopupWithCloseDelegate(Player, LOCTEXT("DeleteGroupTitle", "Delete Light Group"),
@@ -355,6 +421,12 @@ void ULightGroupsManagerWidget::OnDeletePopupClosed(bool bConfirmed)
     DeletingId = INDEX_NONE;
     if (!bConfirmed || GroupId <= 0 || GroupId != EditingId)
     {
+        return;
+    }
+    if (ULightGroupsRemoteCallObject* Remote = GetRemote())
+    {
+        const int64 Id = BeginRemoteOperation(*Remote, EGroupOperation::Delete);
+        Remote->Server_DeleteGroup(Id, GroupId, Draft.Revision, DeleteMemberCount);
         return;
     }
     ALightGroupsProbeCommand* Probe = GetProbe();
@@ -370,8 +442,55 @@ void ULightGroupsManagerWidget::OnDeletePopupClosed(bool bConfirmed)
     }
 }
 
+int64 ULightGroupsManagerWidget::BeginRemoteOperation(ULightGroupsRemoteCallObject& Remote, EGroupOperation Operation)
+{
+    PendingOperation = Operation;
+    PendingRequestId = Remote.NextRequestId();
+    PendingRemote = &Remote;
+    PendingReply = Remote.OnGroupOperationFinished.AddUObject(this, &ULightGroupsManagerWidget::OnRemoteOperationFinished);
+    Error = FText::GetEmpty();
+    NotifyDraftChanged();
+    return PendingRequestId;
+}
+
+void ULightGroupsManagerWidget::ClearRemoteOperation()
+{
+    if (ULightGroupsRemoteCallObject* Remote = PendingRemote.Get())
+    {
+        Remote->OnGroupOperationFinished.Remove(PendingReply);
+    }
+    PendingRemote.Reset();
+    PendingReply.Reset();
+    PendingRequestId = 0;
+}
+
+void ULightGroupsManagerWidget::OnRemoteOperationFinished(
+    int64 Id, int32 GroupId, const FLightGroupsSavedGroup& Group, const FText& Reason)
+{
+    if (Id != PendingRequestId)
+    {
+        return;
+    }
+    ClearRemoteOperation();
+    if (!Reason.IsEmpty())
+    {
+        Error = Reason;
+    }
+    else if (PendingOperation == EGroupOperation::Save)
+    {
+        LoadDraft(GroupId, Group);
+        return;
+    }
+    else if (PendingOperation == EGroupOperation::Delete)
+    {
+        CancelEdit();
+    }
+    NotifyDraftChanged();
+}
+
 void ULightGroupsManagerWidget::CancelEdit()
 {
+    ClearRemoteOperation();
     EditingId = INDEX_NONE;
     bColorPopupTargetsDraft = false;
     const bool bDeleting = DeletingId != INDEX_NONE;

@@ -46,6 +46,7 @@ private:
     UFUNCTION()
     void RefreshGroupSelection();
     void RefreshLightState(const AFGBuildableLightSource& Light);
+    void RefreshRemoteState(UWorld& World);
     void QueuePreviewUpdate();
     void UpdateVanillaPreview();
     void RenderPreviewColor(UFGInteractWidget* Window, int32 SlotIndex);
@@ -65,6 +66,7 @@ private:
     void OnDraftIntensityCommitted(const FText& Text, ETextCommit::Type Method);
 
     FDelegateHandle LightChangedHandle;
+    FDelegateHandle RemoteStateHandle;
     FTimerHandle PreviewUpdateHandle;
     FTimerHandle ManagerSetupHandle;
     TArray<TWeakObjectPtr<UWidget>> DisabledEditingControls;

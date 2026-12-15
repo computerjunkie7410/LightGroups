@@ -36,7 +36,6 @@ public:
     const TMap<int32, FLightGroupsSavedGroup>& GetGroups() const;
     bool AssignGroup(AFGBuildableLightSource& Light, int32 GroupId);
     bool SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error);
-    int32 CountAssignedLights(int32 GroupId) const;
     bool DeleteGroup(int32 GroupId);
     FText GetControllingGroupName(AFGBuildableLightSource& Light) const;
     FString DescribeAssignment(AFGBuildableLightSource& Light) const;
@@ -62,5 +61,4 @@ private:
     TSet<TWeakObjectPtr<AFGBuildableLightSource>> InspectedLights;
     TMap<TWeakObjectPtr<AFGBuildableLightSource>, FMember> Members;
     TWeakObjectPtr<AFGBuildableLightSource> ApplyingLight;
-    bool bSessionPanelPriority = true;
 };
