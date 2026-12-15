@@ -1,0 +1,15 @@
+{
+    "FileVersion": 3,
+    "Version": 1,
+    "VersionName": "1.0.0-dev.0.0.46",
+    "SemVersion": "1.0.0-dev.0.0.46",
+    "FriendlyName": "Light Groups",
+    "Description": "Feasibility preview for grouping existing factory lights.",
+    "Category": "Buildings",
+    "CanContainContent": false,
+    "IsExperimentalVersion": true,
+    "Installed": false,
+    "GameVersion": ">=520140",
+    "Modules": [{"Name": "LightGroups", "Type": "Runtime", "LoadingPhase": "Default"}],
+    "Plugins": [{"Name": "SML", "Enabled": true, "SemVersion": "^3.12.1"}]
+}
