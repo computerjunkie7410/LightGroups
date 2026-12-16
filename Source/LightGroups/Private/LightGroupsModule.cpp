@@ -8,6 +8,7 @@
 #include "FGFactoryClipboard.h"
 #include "FGGameMode.h"
 #include "FGPlayerController.h"
+#include "FGPlayerState.h"
 #include "ModLoading/PluginModuleLoader.h"
 #include "Modules/ModuleManager.h"
 #include "Patching/NativeHookManager.h"
@@ -33,6 +34,26 @@ namespace
         TWeakObjectPtr<ALightGroupsProbeState> State;
         int32 GroupId = 0;
     };
+
+    struct FFactoryPasteContext
+    {
+        const AFGPlayerState* PlayerState = nullptr;
+        const UObject* Target = nullptr;
+    };
+
+    UFGFactoryClipboardSettings* FindFactoryClipboardSettings(const AFGPlayerState& PlayerState, UObject& Target)
+    {
+        using FFactoryClipboard = TMap<TSubclassOf<UObject>, TObjectPtr<UFGFactoryClipboardSettings>>;
+        static const FMapProperty* ClipboardProperty = FindFProperty<FMapProperty>(AFGPlayerState::StaticClass(), TEXT("mFactoryClipboard"));
+        if (!ClipboardProperty)
+        {
+            return nullptr;
+        }
+
+        const TSubclassOf<UObject> MappingClass = IFGFactoryClipboardInterface::Execute_GetClipboardMappingClass(&Target);
+        const FFactoryClipboard* Clipboard = ClipboardProperty->ContainerPtrToValuePtr<FFactoryClipboard>(&PlayerState);
+        return Clipboard->FindRef(MappingClass ? MappingClass : TSubclassOf<UObject>(Target.GetClass())).Get();
+    }
 
     void EnableFixtureConfigure(AFGBuildableLightSource& Light)
     {
@@ -140,18 +161,38 @@ public:
             ClipboardMemberships.Add(Settings, {State, State->GetFixtureMembership(*Light).GroupId});
         });
 
+        FactoryPasteHook = SUBSCRIBE_METHOD(AFGPlayerState::PasteFactoryClipboard,
+            [this](auto& Scope, AFGPlayerState* PlayerState, UObject* Target)
+        {
+            TGuardValue<FFactoryPasteContext> Context(FactoryPaste, {PlayerState, Target});
+            Scope(PlayerState, Target);
+        });
+
         PasteSettingsHook = SUBSCRIBE_METHOD(IFGFactoryClipboardInterface::Execute_PasteSettings,
             [this](auto& Scope, UObject* Target, UFGFactoryClipboardSettings* Settings, AFGPlayerController* Player)
         {
+            AFGBuildableLightSource* Light = Cast<AFGBuildableLightSource>(Target);
+            const UFGLightSourceClipboardSettings* LightSettings = Cast<UFGLightSourceClipboardSettings>(Settings);
+            if (!Light || !LightSettings)
+            {
+                return;
+            }
+
             const FLightClipboardMembership* Membership = ClipboardMemberships.Find(Settings);
+            if (!Membership && FactoryPaste.PlayerState && FactoryPaste.Target == Light)
+            {
+                // Manual paste passes a duplicate. The player clipboard still holds the original settings.
+                if (UFGFactoryClipboardSettings* Original = FindFactoryClipboardSettings(*FactoryPaste.PlayerState, *Light))
+                {
+                    Membership = ClipboardMemberships.Find(Original);
+                }
+            }
             if (!Membership)
             {
                 return;
             }
-            AFGBuildableLightSource* Light = Cast<AFGBuildableLightSource>(Target);
-            const UFGLightSourceClipboardSettings* LightSettings = Cast<UFGLightSourceClipboardSettings>(Settings);
-            UWorld* World = Light ? Light->GetWorld() : nullptr;
-            ALightGroupsProbeState* State = LightSettings && World ? ALightGroupsProbeState::Find(*World) : nullptr;
+            UWorld* World = Light->GetWorld();
+            ALightGroupsProbeState* State = World ? ALightGroupsProbeState::Find(*World) : nullptr;
             if (!State || Membership->State.Get() != State)
             {
                 return;
@@ -256,6 +297,10 @@ public:
         {
             UNSUBSCRIBE_METHOD(IFGFactoryClipboardInterface::Execute_PasteSettings, PasteSettingsHook);
         }
+        if (FactoryPasteHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(AFGPlayerState::PasteFactoryClipboard, FactoryPasteHook);
+        }
         if (LightBeginPlayHook.IsValid())
         {
             UNSUBSCRIBE_UOBJECT_METHOD(AFGBuildableLightSource, BeginPlay, LightBeginPlayHook);
@@ -318,6 +363,7 @@ private:
     FDelegateHandle GameModeInitialized;
     FDelegateHandle EndPlayHook;
     FDelegateHandle CopySettingsHook;
+    FDelegateHandle FactoryPasteHook;
     FDelegateHandle PasteSettingsHook;
     FDelegateHandle LightBeginPlayHook;
     FDelegateHandle PanelBeginPlayHook;
@@ -326,6 +372,7 @@ private:
     FDelegateHandle PaletteHook;
     FDelegateHandle UseHook;
     TMap<TWeakObjectPtr<UFGFactoryClipboardSettings>, FLightClipboardMembership> ClipboardMemberships;
+    FFactoryPasteContext FactoryPaste;
     TWeakObjectPtr<UWidgetBlueprintHookData> WidgetHook;
 };
 

@@ -1,8 +1,8 @@
 {
     "FileVersion": 3,
     "Version": 1,
-    "VersionName": "1.0.1",
-    "SemVersion": "1.0.1",
+    "VersionName": "1.0.1-dev.0.0.1",
+    "SemVersion": "1.0.1-dev.0.0.1",
     "FriendlyName": "Light Groups",
     "Description": "Organize factory lights into groups and control them together.",
     "CreatedBy": "computerjunkie7410",
