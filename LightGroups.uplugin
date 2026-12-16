@@ -5,6 +5,8 @@
     "SemVersion": "1.0.1",
     "FriendlyName": "Light Groups",
     "Description": "Organize factory lights into groups and control them together.",
+    "CreatedBy": "computerjunkie7410",
+    "CreatedByURL": "https://github.com/computerjunkie7410/LightGroups",
     "Category": "Buildings",
     "CanContainContent": false,
     "IsExperimentalVersion": false,
