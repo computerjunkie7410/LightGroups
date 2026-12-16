@@ -16,8 +16,12 @@ Create logical groups of factory lights and control them together, regardless of
 3. Select the **Light Groups** tab at the top.
 4. Select **+ Add Group** and choose a color preset, brightness, **Night Only**, and **Standby**.
 5. Enter a group name and select **Save**.
+
+   ![Light Groups tab with the group list and lighting settings](images/LightGroupPanel.png)
 6. Select the light's tab at the top to return to its configuration.
 7. Select the group from the **Light Group** dropdown. Select **Clear** to remove the assignment.
+
+   ![Light configuration panel with the Light Group dropdown and Clear button](images/LightConfigurationPanel.png)
 
 ## Mod Settings
 
