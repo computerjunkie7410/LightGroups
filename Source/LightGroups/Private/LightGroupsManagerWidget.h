@@ -5,7 +5,7 @@
 #include "Styling/SlateTypes.h"
 #include "LightGroupsManagerWidget.generated.h"
 
-class ALightGroupsProbeCommand;
+class ALightGroupsRuntimeSubsystem;
 class UFGPopupWidgetContent;
 class SVerticalBox;
 class SEditableTextBox;
@@ -38,7 +38,7 @@ protected:
 
 private:
     enum class EGroupOperation { Save, Delete, Preset };
-    ALightGroupsProbeCommand* GetProbe() const;
+    ALightGroupsRuntimeSubsystem* GetRuntime() const;
     ALightGroupsProbeState* GetState() const;
     ULightGroupsRemoteCallObject* GetRemote() const;
     const TMap<int32, FLightGroupsSavedGroup>* GetVisibleGroups() const;

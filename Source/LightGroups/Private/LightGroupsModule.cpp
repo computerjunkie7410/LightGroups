@@ -1,34 +1,31 @@
-#include "LightGroupsProbeCommand.h"
+#include "LightGroupsRuntimeSubsystem.h"
 #include "LightGroupsProbeWidget.h"
 #include "LightGroupsRemoteCallObject.h"
 
 #include "Buildables/FGBuildableLightsControlPanel.h"
-#include "Command/ChatCommandLibrary.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "FGFactoryClipboard.h"
 #include "FGGameMode.h"
-#include "FGHUD.h"
 #include "FGPlayerController.h"
 #include "ModLoading/PluginModuleLoader.h"
 #include "Modules/ModuleManager.h"
 #include "Patching/NativeHookManager.h"
 #include "Patching/WidgetBlueprintHookManager.h"
 #include "Subsystem/SubsystemActorManager.h"
-#include "TimerManager.h"
 #include "UI/FGInteractWidget.h"
 #include "UObject/UnrealType.h"
 
-DEFINE_LOG_CATEGORY(LogLightGroupsProbe);
+DEFINE_LOG_CATEGORY(LogLightGroups);
 
 namespace
 {
     const TCHAR* const VanillaLightWindow = TEXT("/Game/FactoryGame/Buildable/Factory/LightsControlPanel/UI/BPW_LightsControlPanel.BPW_LightsControlPanel_C");
 
-    ALightGroupsProbeCommand* FindAuthorityProbe(const AActor& Actor)
+    ALightGroupsRuntimeSubsystem* FindRuntimeSubsystem(const AActor& Actor)
     {
         UWorld* World = Actor.GetWorld();
-        return World && World->GetNetMode() != NM_Client ? ALightGroupsProbeCommand::Find(*World) : nullptr;
+        return World && World->GetNetMode() != NM_Client ? ALightGroupsRuntimeSubsystem::Find(*World) : nullptr;
     }
 
     struct FLightClipboardMembership
@@ -57,7 +54,7 @@ namespace
         const FSoftClassProperty* Widget = FindFProperty<FSoftClassProperty>(BuildableClass, TEXT("mInteractWidgetSoftClass"));
         if (!Usable || !Widget)
         {
-            UE_LOG(LogLightGroupsProbe, Warning, TEXT("Configure interaction fields are unavailable for %s"), *Light.GetName());
+            UE_LOG(LogLightGroups, Warning, TEXT("Configure interaction fields are unavailable for %s"), *Light.GetName());
             return;
         }
 
@@ -105,26 +102,15 @@ public:
             if (Subsystems)
             {
                 Subsystems->RegisterSubsystemActor(ALightGroupsProbeState::StaticClass());
-                if (World.GetNetMode() != NM_Client)
-                {
-                    if (AChatCommandSubsystem* Commands = Subsystems->GetSubsystemActor<AChatCommandSubsystem>())
-                    {
-                        Commands->RegisterCommand(TEXT("LightGroups"), ALightGroupsProbeCommand::StaticClass());
-                        if (ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(World))
-                        {
-                            // Let the fixtures and panels finish BeginPlay before restoring saved assignments.
-                            World.GetTimerManager().SetTimerForNextTick(Probe, &ALightGroupsProbeCommand::RestoreLoadedMemberships);
-                        }
-                    }
-                }
+                Subsystems->RegisterSubsystemActor(ALightGroupsRuntimeSubsystem::StaticClass());
             }
         });
 
         EndPlayHook = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGBuildableLightSource, EndPlay, [](AFGBuildableLightSource* Light, EEndPlayReason::Type Reason)
         {
-            if (ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*Light))
+            if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*Light))
             {
-                Probe->ForgetLight(*Light, Reason);
+                Runtime->ForgetLight(*Light, Reason);
             }
         });
 
@@ -182,9 +168,9 @@ public:
                 return;
             }
 
-            if (ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*Light))
+            if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*Light))
             {
-                Probe->AssignCopiedGroup(*Light, Membership->GroupId);
+                Runtime->AssignCopiedGroup(*Light, Membership->GroupId);
             }
             // Native paste respects the destination's updated controller.
         });
@@ -193,26 +179,26 @@ public:
         {
             EnableFixtureConfigure(*Light);
             Scope(Light);
-            if (ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*Light))
+            if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*Light))
             {
-                Probe->QueueFixtureRestore(*Light);
+                Runtime->QueueFixtureRestore(*Light);
             }
         });
         PanelBeginPlayHook = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGBuildableControlPanelHost, BeginPlay, [](AFGBuildableControlPanelHost* Host)
         {
             if (AFGBuildableLightsControlPanel* LightPanel = Cast<AFGBuildableLightsControlPanel>(Host))
             {
-                if (ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*LightPanel))
+                if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*LightPanel))
                 {
-                    Probe->TrackPanel(*LightPanel);
+                    Runtime->TrackPanel(*LightPanel);
                 }
             }
         });
         ControlDataHook = SUBSCRIBE_METHOD(AFGBuildableLightSource::SetLightControlData,
             [](auto& Scope, AFGBuildableLightSource* Light, FLightSourceControlData Data)
         {
-            ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*Light);
-            if (Probe && Probe->BlocksNativeEdit(*Light))
+            ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*Light);
+            if (Runtime && Runtime->BlocksNativeEdit(*Light))
             {
                 Scope.Cancel();
             }
@@ -220,12 +206,12 @@ public:
             {
                 Scope(Light, Data);
             }
-            LightGroupsProbe::OnLightChanged.Broadcast(*Light);
+            LightGroups::OnLightChanged.Broadcast(*Light);
         });
         EnabledHook = SUBSCRIBE_METHOD(AFGBuildableLightSource::SetLightEnabled, [](auto& Scope, AFGBuildableLightSource* Light, bool bEnabled)
         {
-            ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*Light);
-            if (Probe && Probe->BlocksNativeEdit(*Light))
+            ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*Light);
+            if (Runtime && Runtime->BlocksNativeEdit(*Light))
             {
                 Scope.Cancel();
             }
@@ -233,33 +219,24 @@ public:
             {
                 Scope(Light, bEnabled);
             }
-            LightGroupsProbe::OnLightChanged.Broadcast(*Light);
+            LightGroups::OnLightChanged.Broadcast(*Light);
         });
         if (!IsRunningDedicatedServer())
         {
             PaletteHook = SUBSCRIBE_METHOD_AFTER(AFGBuildableLightSource::OnLightColorSlotsUpdated,
                 [](AFGBuildableLightSource* Light, const TArray<FLinearColor>&)
             {
-                LightGroupsProbe::OnLightChanged.Broadcast(*Light);
-            });
-            RequestWindowHook = SUBSCRIBE_METHOD_AFTER(AFGHUD::RequestInteractWidget,
-                [](UFGInteractWidget* Window, AFGHUD* Hud, TSubclassOf<UFGInteractWidget> WidgetClass, UObject* Target)
-            {
-                if (Hud->GetWorld() && (Cast<AFGBuildableLightSource>(Target) || Cast<AFGBuildableLightsControlPanel>(Target)))
-                {
-                    UE_LOG(LogLightGroupsProbe, Display, TEXT("Configure HUD request for %s on %s returned %s"),
-                        *GetNameSafe(WidgetClass.Get()), *Target->GetName(), *GetNameSafe(Window));
-                }
+                LightGroups::OnLightChanged.Broadcast(*Light);
             });
         }
         UseHook = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGBuildable, OnUse_Implementation, [](AFGBuildable* Buildable, AFGCharacterPlayer*, const FUseState&)
         {
             if (AFGBuildableLightsControlPanel* LightPanel = Cast<AFGBuildableLightsControlPanel>(Buildable))
             {
-                if (ALightGroupsProbeCommand* Probe = FindAuthorityProbe(*LightPanel))
+                if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(*LightPanel))
                 {
-                    Probe->TrackPanel(*LightPanel);
-                    Probe->RecheckAssignments();
+                    Runtime->TrackPanel(*LightPanel);
+                    Runtime->RecheckAssignments();
                 }
             }
         });
@@ -302,10 +279,6 @@ public:
         if (UseHook.IsValid())
         {
             UNSUBSCRIBE_UOBJECT_METHOD(AFGBuildable, OnUse_Implementation, UseHook);
-        }
-        if (RequestWindowHook.IsValid())
-        {
-            UNSUBSCRIBE_METHOD(AFGHUD::RequestInteractWidget, RequestWindowHook);
         }
         if (GEngine && WidgetHook.IsValid())
         {
@@ -352,11 +325,10 @@ private:
     FDelegateHandle EnabledHook;
     FDelegateHandle PaletteHook;
     FDelegateHandle UseHook;
-    FDelegateHandle RequestWindowHook;
     TMap<TWeakObjectPtr<UFGFactoryClipboardSettings>, FLightClipboardMembership> ClipboardMemberships;
     TWeakObjectPtr<UWidgetBlueprintHookData> WidgetHook;
 };
 
-LightGroupsProbe::FOnLightChanged LightGroupsProbe::OnLightChanged;
+LightGroups::FOnLightChanged LightGroups::OnLightChanged;
 
 IMPLEMENT_MODULE(FLightGroupsModule, LightGroups)

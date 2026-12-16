@@ -37,7 +37,7 @@ void ULightGroupsSaveSettings::Initialize(FSubsystemCollectionBase& Collection)
         ULightGroupsControlSettingsCategory::StaticClass(), nullptr, 0.0f);
 
     UFGUserSetting_IntSelector* Selector = NewObject<UFGUserSetting_IntSelector>(PrioritySetting);
-    Selector->DefaultValue = PanelPriority;
+    Selector->DefaultValue = GroupPriority;
     Selector->IntegerSelectionValues = {
         {LOCTEXT("PanelPriority", "Panel Priority"), PanelPriority},
         {LOCTEXT("GroupPriority", "Group Priority"), GroupPriority}

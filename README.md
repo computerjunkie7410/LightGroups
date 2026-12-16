@@ -1,19 +1,19 @@
 # Light Groups
 
-Light Groups organizes existing factory lights independently of their wiring. Use this preview in a disposable single-player save. Interact with a street light, flood light tower, wall-mounted flood light, or ceiling light and open the **Light Groups** tab beside the fixture name. Select a group from the list to edit it or choose **+ Add Group**. In the configuration pane, give the group a name, choose a shared light preset, and set brightness from 10% to 100%, on/off, and night-only mode. Choose **Save** to keep those settings.
+Create groups of factory lights and control them together, regardless of how they're wired.
 
-To change a color, use **Edit** on a preset. Confirming the new color updates that preset for every light and group using it in the world. Prototype groups that used an independent color are moved to the closest existing preset.
+## Features
 
-Use the fixture's **Group** dropdown to assign a group. Select **Clear** beside it to unassign the light and leave the selection blank. When you delete a group, the confirmation shows how many lights will be unassigned. These lights return to their factory defaults or use their covering Lights Control Panel's settings. Open **Mod Savegame Settings** from the pause menu and choose **Light Groups > Control Priority** to set which source takes precedence. Groups, assignments, and control priority are stored with that world. Worlds without a saved choice start with Panel Priority.
+- **Group factory lights.** Supports street lights, flood light towers, wall-mounted flood lights, and ceiling lights.
+- **Set lighting for the whole group.** Choose a shared color preset, set brightness from 10% to 100%, turn lights on or off, or run them only at night. Editing a preset updates every light and group that uses it.
+- **Choose what controls connected lights.** Set whether the group or the Lights Control Panel takes priority in **Mod Savegame Settings → Light Groups → Control Priority**. The default is **Group Priority**.
+- **Keep assignments when building.** Middle-click to sample a light and place another in the same group. **Copy Settings** and **Paste Settings** also transfer group assignments. Pasting from an ungrouped light or a deleted group clears the destination's assignment.
+- **Keep your setup across sessions.** Groups, assignments, and control priority are saved with each world.
 
-The light window's top **Preview** orb and color bar show the fixture's effective color. On **Panel Priority**, a covered light keeps its group membership and uses the game's normal fixture and panel controls.
+## Getting started
 
-Middle-click a light to sample it, then place a copy to keep its group assignment. **Copy Settings** and **Paste Settings** also transfer the assignment between lights. Pasting settings from an unassigned light or from a group that has since been deleted clears the destination's group.
+Interact with a supported light and open the **Light Groups** tab. Choose **+ Add Group**, name it, select its settings, and click **Save**. To assign a light, use the **Group** dropdown in **Configure**. Use **Clear** to remove the assignment.
 
-To inspect a light in single-player, aim at it and enter `/lgprobe inspect` in chat. Enter `/lgprobe` for the available commands.
+## Compatibility
 
-While a group controls a fixture, the editing controls are grayed out and the active group is shown across the color presets. You can still change its assignment from Configure. The game log records the fixture's settings before and after each assignment change.
-
-The development build targets Satisfactory 1.2.6 with Satisfactory Mod Loader 3.12.1.
-
-The dedicated-server preview requires matching Light Groups builds on the server and the Steam client. Use the same Configure and Light Groups tabs to manage groups, assign or clear fixtures, and edit shared presets in a disposable server world. If another player saves a group while you are editing it, select the group again to load its latest settings.
+Light Groups targets **Satisfactory 1.2.6** with **Satisfactory Mod Loader 3.12.1**. It supports single-player and dedicated-server play. Use matching Light Groups versions on the Steam client and dedicated server.

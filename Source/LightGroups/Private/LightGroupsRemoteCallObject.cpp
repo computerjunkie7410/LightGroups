@@ -5,7 +5,7 @@
 #include "FGCharacterPlayer.h"
 #include "FGGameState.h"
 #include "FGPlayerController.h"
-#include "LightGroupsProbeCommand.h"
+#include "LightGroupsRuntimeSubsystem.h"
 #include "Net/UnrealNetwork.h"
 
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
@@ -63,7 +63,7 @@ void ULightGroupsRemoteCallObject::GetLifetimeReplicatedProps(TArray<FLifetimePr
     DOREPLIFETIME(ULightGroupsRemoteCallObject, bReplicated);
 }
 
-ALightGroupsProbeCommand* ULightGroupsRemoteCallObject::GetFixtureAssignmentProbe(
+ALightGroupsRuntimeSubsystem* ULightGroupsRemoteCallObject::GetFixtureAssignmentRuntime(
     AFGBuildableLightSource* Fixture, int32 ExpectedGroupId)
 {
     AFGCharacterPlayer* Character = GetOwnerPlayerCharacter();
@@ -86,19 +86,19 @@ ALightGroupsProbeCommand* ULightGroupsRemoteCallObject::GetFixtureAssignmentProb
         Client_AssignmentRejected(LOCTEXT("StaleAssignment", "This light's assignment changed. Check its current group and try again."));
         return nullptr;
     }
-    ALightGroupsProbeCommand* Probe = ALightGroupsProbeCommand::Find(*GetWorld());
-    if (!Probe)
+    ALightGroupsRuntimeSubsystem* Runtime = ALightGroupsRuntimeSubsystem::Find(*GetWorld());
+    if (!Runtime)
     {
         Client_AssignmentRejected(LOCTEXT("Unavailable", "Light Groups is unavailable in this world."));
     }
-    return Probe;
+    return Runtime;
 }
 
 void ULightGroupsRemoteCallObject::Server_AssignGroup_Implementation(
     AFGBuildableLightSource* Fixture, int32 ExpectedGroupId, int32 GroupId)
 {
-    ALightGroupsProbeCommand* Probe = GetFixtureAssignmentProbe(Fixture, ExpectedGroupId);
-    if (Probe && !Probe->AssignGroup(*Fixture, GroupId))
+    ALightGroupsRuntimeSubsystem* Runtime = GetFixtureAssignmentRuntime(Fixture, ExpectedGroupId);
+    if (Runtime && !Runtime->AssignGroup(*Fixture, GroupId))
     {
         Client_AssignmentRejected(LOCTEXT("UnavailableGroup", "This light group is no longer available."));
     }
@@ -107,8 +107,8 @@ void ULightGroupsRemoteCallObject::Server_AssignGroup_Implementation(
 void ULightGroupsRemoteCallObject::Server_PasteLightSettings_Implementation(
     AFGBuildableLightSource* Fixture, int32 ExpectedGroupId, int32 GroupId, FLightSourceControlData ControlData)
 {
-    ALightGroupsProbeCommand* Probe = GetFixtureAssignmentProbe(Fixture, ExpectedGroupId);
-    if (!Probe)
+    ALightGroupsRuntimeSubsystem* Runtime = GetFixtureAssignmentRuntime(Fixture, ExpectedGroupId);
+    if (!Runtime)
     {
         return;
     }
@@ -121,7 +121,7 @@ void ULightGroupsRemoteCallObject::Server_PasteLightSettings_Implementation(
         return;
     }
 
-    Probe->AssignCopiedGroup(*Fixture, GroupId);
+    Runtime->AssignCopiedGroup(*Fixture, GroupId);
     Fixture->SetLightControlData(ControlData);
 }
 
@@ -147,15 +147,15 @@ void ULightGroupsRemoteCallObject::Server_SaveGroup_Implementation(
     int64 Id, int32 GroupId, const FLightGroupsSavedGroup& Draft)
 {
     ALightGroupsProbeState* State = GetEditableState();
-    ALightGroupsProbeCommand* Probe = State ? ALightGroupsProbeCommand::Find(*GetWorld()) : nullptr;
-    if (!Probe)
+    ALightGroupsRuntimeSubsystem* Runtime = State ? ALightGroupsRuntimeSubsystem::Find(*GetWorld()) : nullptr;
+    if (!Runtime)
     {
         Client_GroupOperationFinished(Id, GroupId, {}, LOCTEXT("Unavailable", "Light Groups is unavailable in this world."));
         return;
     }
     FText Error;
     if (SaveGroupIfCurrent(*State, GroupId, Draft.Revision, Error,
-        [&] { return Probe->SaveGroup(GroupId, Draft, Error); }))
+        [&] { return Runtime->SaveGroup(GroupId, Draft, Error); }))
     {
         Client_GroupOperationFinished(Id, GroupId, State->GetGroups().FindChecked(GroupId), FText::GetEmpty());
         return;
@@ -167,14 +167,14 @@ void ULightGroupsRemoteCallObject::Server_DeleteGroup_Implementation(
     int64 Id, int32 GroupId, int64 ExpectedRevision, int32 ExpectedCount)
 {
     ALightGroupsProbeState* State = GetEditableState();
-    ALightGroupsProbeCommand* Probe = State ? ALightGroupsProbeCommand::Find(*GetWorld()) : nullptr;
-    FText Error = Probe ? CheckGroupRevision(*State, GroupId, ExpectedRevision)
+    ALightGroupsRuntimeSubsystem* Runtime = State ? ALightGroupsRuntimeSubsystem::Find(*GetWorld()) : nullptr;
+    FText Error = Runtime ? CheckGroupRevision(*State, GroupId, ExpectedRevision)
         : LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
     if (Error.IsEmpty() && State->CountAssignedLights(GroupId) != ExpectedCount)
     {
         Error = LOCTEXT("StaleDeleteCount", "The number of assigned lights changed. Review the new count before deleting this group.");
     }
-    if (Error.IsEmpty() && !Probe->DeleteGroup(GroupId))
+    if (Error.IsEmpty() && !Runtime->DeleteGroup(GroupId))
     {
         Error = LOCTEXT("DeleteFailed", "The group could not be deleted.");
     }

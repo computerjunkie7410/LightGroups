@@ -37,6 +37,9 @@ protected:
     void ReleaseSlateResources(bool bReleaseChildren) override;
 
 private:
+    static constexpr float FixturePanelWidth = 408.f;
+    static constexpr float FixtureDropdownHeight = 32.f;
+
     AActor* GetTarget() const;
     UFUNCTION()
     void OnGroupSelected(FString Choice, ESelectInfo::Type SelectionType);
@@ -49,7 +52,6 @@ private:
     void RefreshRemoteState(UWorld& World);
     void QueuePreviewUpdate();
     void UpdateVanillaPreview();
-    void RenderPreviewColor(UFGInteractWidget* Window, int32 SlotIndex);
     bool UpdateFixtureEditLock(UFGInteractWidget& Window, AFGBuildableLightSource& Light);
     void ReleaseFixtureEditLock();
     void InstallManagerTab();
@@ -92,7 +94,6 @@ private:
     TWeakObjectPtr<UImage> DraftPreviewSwatch;
     TWeakObjectPtr<UImage> DraftOrb;
     FText DraftIntensityPercentage;
-    bool bLoggedDraftDisplay = false;
     UPROPERTY(Transient)
     TArray<TObjectPtr<ULightGroupsDraftInput>> DraftInputs;
     TArray<TWeakObjectPtr<UWidget>> TabInputs;

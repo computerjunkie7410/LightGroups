@@ -7,11 +7,8 @@ public class LightGroups : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         CppStandard = CppStandardVersion.Cpp20;
         PrivateDependencyModuleNames.AddRange(new[] {
-            "Core", "CoreUObject", "Engine", "FactoryGame", "SML", "DummyHeaders",
-            "DeveloperSettings", "PhysicsCore", "InputCore", "GeometryCollectionEngine",
-            "AnimGraphRuntime", "AssetRegistry", "NavigationSystem", "AIModule", "GameplayTasks",
-            "SlateCore", "Slate", "AppFramework", "UMG", "RenderCore", "CinematicCamera", "Foliage", "NetCore",
-            "GameplayTags", "Json", "JsonUtilities"
+            "Core", "CoreUObject", "Engine", "FactoryGame", "SML",
+            "InputCore", "SlateCore", "Slate", "UMG", "NetCore"
         });
     }
 }

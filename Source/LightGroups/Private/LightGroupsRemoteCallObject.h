@@ -5,7 +5,7 @@
 #include "LightGroupsProbeState.h"
 #include "LightGroupsRemoteCallObject.generated.h"
 
-class ALightGroupsProbeCommand;
+class ALightGroupsRuntimeSubsystem;
 
 UCLASS()
 class ULightGroupsRemoteCallObject : public UFGRemoteCallObject
@@ -33,7 +33,7 @@ public:
     TMulticastDelegate<void(int64, int32, const FLightGroupsSavedGroup&, const FText&)> OnGroupOperationFinished;
 
 private:
-    ALightGroupsProbeCommand* GetFixtureAssignmentProbe(AFGBuildableLightSource* Fixture, int32 ExpectedGroupId);
+    ALightGroupsRuntimeSubsystem* GetFixtureAssignmentRuntime(AFGBuildableLightSource* Fixture, int32 ExpectedGroupId);
     ALightGroupsProbeState* GetEditableState() const;
     UFUNCTION(Client, Reliable)
     void Client_GroupOperationFinished(int64 CompletedId, int32 GroupId, const FLightGroupsSavedGroup& Group, const FText& Error);

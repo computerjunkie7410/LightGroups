@@ -104,8 +104,6 @@ public:
     void PublishRemoteState();
     bool HasRemoteState() const { return RemoteState.bReady; }
     bool CanEditSavedState() const;
-    bool IsPanelPriority() const { return bPanelPriority; }
-    void SetPanelPriority(bool bNewPanelPriority);
     const TMap<FString, FLightGroupsSavedMembership>& GetMemberships() const { return Memberships; }
     FLightGroupsSavedMembership GetFixtureMembership(const AFGBuildableLightSource& Fixture) const;
     int32 CountAssignedLights(int32 GroupId) const;
@@ -137,9 +135,6 @@ private:
 
     UPROPERTY(SaveGame)
     int32 SchemaVersion = CurrentSchemaVersion;
-
-    UPROPERTY(SaveGame)
-    bool bPanelPriority = true;
 
     UPROPERTY(SaveGame)
     TMap<FString, FLightGroupsSavedMembership> Memberships;

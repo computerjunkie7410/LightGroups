@@ -1,50 +1,46 @@
 #pragma once
 
-#include "Command/ChatCommandInstance.h"
+#include "Subsystem/ModSubsystem.h"
 #include "LightGroupsProbeState.h"
-#include "LightGroupsProbeCommand.generated.h"
+#include "LightGroupsRuntimeSubsystem.generated.h"
 
 class AFGBuildableLightsControlPanel;
 class AFGBuildableLightSource;
+class FVariant;
 
-DECLARE_LOG_CATEGORY_EXTERN(LogLightGroupsProbe, Display, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogLightGroups, Display, All);
 
-namespace LightGroupsProbe
+namespace LightGroups
 {
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnLightChanged, const AFGBuildableLightSource&);
     extern FOnLightChanged OnLightChanged;
 }
 
 UCLASS()
-class ALightGroupsProbeCommand : public AChatCommandInstance
+class ALightGroupsRuntimeSubsystem : public AModSubsystem
 {
     GENERATED_BODY()
 
 public:
-    ALightGroupsProbeCommand();
-    static ALightGroupsProbeCommand* Find(UWorld& World);
-    EExecutionStatus ExecuteCommand_Implementation(UCommandSender* Sender, const TArray<FString>& Arguments,
-        const FString& Label) override;
+    ALightGroupsRuntimeSubsystem();
+    static ALightGroupsRuntimeSubsystem* Find(UWorld& World);
     void TrackPanel(AFGBuildableLightsControlPanel& LightPanel);
-    void RestoreLoadedMemberships();
     void QueueFixtureRestore(AFGBuildableLightSource& Light);
     void RecheckAssignments();
     void ForgetLight(AFGBuildableLightSource& Light, EEndPlayReason::Type Reason);
     bool BlocksNativeEdit(AFGBuildableLightSource& Light) const;
-    bool IsPanelPriority() const;
-    int32 GetAssignedGroup(AFGBuildableLightSource& Light) const;
     const TMap<int32, FLightGroupsSavedGroup>& GetGroups() const;
     bool AssignGroup(AFGBuildableLightSource& Light, int32 GroupId);
     void AssignCopiedGroup(AFGBuildableLightSource& Light, int32 GroupId);
     bool SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error);
     bool DeleteGroup(int32 GroupId);
     FText GetControllingGroupName(AFGBuildableLightSource& Light) const;
-    FString DescribeAssignment(AFGBuildableLightSource& Light) const;
+
+protected:
+    void BeginPlay() override;
 
 private:
     using FMember = FLightGroupsSavedMembership;
-
-    EExecutionStatus ExecuteOnTarget(const FString& Operation, AActor* Target, TFunctionRef<void(const FString&)> Reply);
 
     UFUNCTION()
     void OnCoverageChanged();
@@ -52,14 +48,17 @@ private:
     UFUNCTION()
     void OnPanelEnded(AActor* Actor, EEndPlayReason::Type Reason);
 
+    void RestoreLoadedMemberships();
+    int32 GetAssignedGroup(AFGBuildableLightSource& Light) const;
+    FString DescribeAssignment(AFGBuildableLightSource& Light) const;
     void Reconcile(AFGBuildableLightSource& Light, FMember& Member);
     void OnControlPriorityChanged(FString SettingId, FVariant Value);
     void RestoreFixtureMembership(AFGBuildableLightSource& Light);
     static void ApplyPanel(AFGBuildableLightSource& Light, AFGBuildableLightsControlPanel& LightPanel);
 
-    TWeakObjectPtr<AFGBuildableLightsControlPanel> Panel;
     TSet<TWeakObjectPtr<AFGBuildableLightsControlPanel>> KnownPanels;
-    TSet<TWeakObjectPtr<AFGBuildableLightSource>> InspectedLights;
     TMap<TWeakObjectPtr<AFGBuildableLightSource>, FMember> Members;
     TWeakObjectPtr<AFGBuildableLightSource> ApplyingLight;
+    bool bPanelPriority = false;
+    bool bReadyToRestoreFixtures = false;
 };

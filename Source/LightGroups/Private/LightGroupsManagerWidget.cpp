@@ -1,6 +1,6 @@
 #include "LightGroupsManagerWidget.h"
 
-#include "LightGroupsProbeCommand.h"
+#include "LightGroupsRuntimeSubsystem.h"
 #include "LightGroupsProbeWidget.h"
 #include "LightGroupsRemoteCallObject.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
@@ -50,13 +50,13 @@ namespace
 
 bool ULightGroupsManagerWidget::CanEditGroups() const
 {
-    return !PendingReply.IsValid() && (GetProbe() || GetRemote());
+    return !PendingReply.IsValid() && (GetRuntime() || GetRemote());
 }
 
-ALightGroupsProbeCommand* ULightGroupsManagerWidget::GetProbe() const
+ALightGroupsRuntimeSubsystem* ULightGroupsManagerWidget::GetRuntime() const
 {
     UWorld* World = GetWorld();
-    return World && World->GetNetMode() != NM_Client ? ALightGroupsProbeCommand::Find(*World) : nullptr;
+    return World && World->GetNetMode() != NM_Client ? ALightGroupsRuntimeSubsystem::Find(*World) : nullptr;
 }
 
 ALightGroupsProbeState* ULightGroupsManagerWidget::GetState() const
@@ -83,9 +83,9 @@ ULightGroupsRemoteCallObject* ULightGroupsManagerWidget::GetRemote() const
 
 const TMap<int32, FLightGroupsSavedGroup>* ULightGroupsManagerWidget::GetVisibleGroups() const
 {
-    if (ALightGroupsProbeCommand* Probe = GetProbe())
+    if (ALightGroupsRuntimeSubsystem* Runtime = GetRuntime())
     {
-        return &Probe->GetGroups();
+        return &Runtime->GetGroups();
     }
     ALightGroupsProbeState* State = GetState();
     return State ? &State->GetGroups() : nullptr;
@@ -199,7 +199,7 @@ void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor 
     const FStructProperty* StartColor = PickerClass ? FindFProperty<FStructProperty>(PickerClass, TEXT("mStartColor")) : nullptr;
     if (!StartColor || StartColor->Struct != TBaseStructure<FLinearColor>::Get())
     {
-        UE_LOG(LogLightGroupsProbe, Warning, TEXT("Could not initialize the stock color picker"));
+        UE_LOG(LogLightGroups, Warning, TEXT("Could not initialize the stock color picker"));
         return;
     }
     ColorPopup = CreateWidget<UFGPopupWidgetContent>(Player, PickerClass);
@@ -214,7 +214,6 @@ void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor 
         OnClosed.BindDynamic(this, &ULightGroupsManagerWidget::OnColorPopupClosed);
         UFGBlueprintFunctionLibrary::AddPopupWithContent(Player, LOCTEXT("SelectColor", "Select Color"), FText::GetEmpty(),
             OnClosed, ColorPopup, EKeys::Invalid, PID_OK_CANCEL, this);
-        UE_LOG(LogLightGroupsProbe, Display, TEXT("Opened stock group color picker for draft %d"), EditingId);
     }
 }
 
@@ -222,7 +221,6 @@ void ULightGroupsManagerWidget::OnColorPopupClosed(bool bConfirmed)
 {
     UFGPopupWidgetContent* Popup = ColorPopup;
     ColorPopup = nullptr;
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Stock group color picker closed: confirmed=%d draft=%d"), bConfirmed, EditingId);
     if (!bConfirmed || !Popup || !GetDraft() || !bColorPopupTargetsDraft)
     {
         return;
@@ -254,13 +252,11 @@ void ULightGroupsManagerWidget::OnColorPopupClosed(bool bConfirmed)
                 {
                     Error = LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
                 }
-                UE_LOG(LogLightGroupsProbe, Display, TEXT("Confirmed stock color picker for draft %d, shared slot %d: %s"),
-                    EditingId, PendingPresetSlot, *Color.ToString());
                 return;
             }
         }
     }
-    UE_LOG(LogLightGroupsProbe, Warning, TEXT("Could not read the stock color picker's selected color"));
+    UE_LOG(LogLightGroups, Warning, TEXT("Could not read the stock color picker's selected color"));
 }
 
 void ULightGroupsManagerWidget::NativeTick(const FGeometry& Geometry, float DeltaSeconds)
@@ -339,8 +335,6 @@ void ULightGroupsManagerWidget::LoadDraft(int32 GroupId, const FLightGroupsSaved
         TGuardValue<bool> Updating(bUpdatingNameField, true);
         NameField->SetText(FText::FromString(Draft.Name));
     }
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Opened group draft %d: intensity=%.3f preset=%d"),
-        EditingId, Draft.Intensity, Draft.Preset);
     NotifyDraftChanged();
 }
 
@@ -377,7 +371,7 @@ void ULightGroupsManagerWidget::SaveEdit()
         return;
     }
     Error = LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
-    if (ALightGroupsProbeCommand* Probe = GetProbe(); Probe && Probe->SaveGroup(EditingId, Draft, Error))
+    if (ALightGroupsRuntimeSubsystem* Runtime = GetRuntime(); Runtime && Runtime->SaveGroup(EditingId, Draft, Error))
     {
         BeginEdit(EditingId);
         RefreshGroups();
@@ -429,8 +423,8 @@ void ULightGroupsManagerWidget::OnDeletePopupClosed(bool bConfirmed)
         Remote->Server_DeleteGroup(Id, GroupId, Draft.Revision, DeleteMemberCount);
         return;
     }
-    ALightGroupsProbeCommand* Probe = GetProbe();
-    if (Probe && Probe->DeleteGroup(GroupId))
+    ALightGroupsRuntimeSubsystem* Runtime = GetRuntime();
+    if (Runtime && Runtime->DeleteGroup(GroupId))
     {
         CancelEdit();
         RefreshGroups();

@@ -3,7 +3,7 @@
 #include "Buildables/FGBuildableLightSource.h"
 #include "Engine/World.h"
 #include "FGBuildableSubsystem.h"
-#include "LightGroupsProbeCommand.h"
+#include "LightGroupsRuntimeSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "Subsystem/SubsystemActorManager.h"
 #include "TimerManager.h"
@@ -130,19 +130,11 @@ void ALightGroupsProbeState::MigrateLegacyPresets()
                 Group.Preset = Slot;
             }
         }
-        UE_LOG(LogLightGroupsProbe, Display, TEXT("Migrated group %d from legacy color %s to live preset slot %d"),
+        UE_LOG(LogLightGroups, Display, TEXT("Migrated group %d from legacy color %s to live preset slot %d"),
             Id, *Group.Color.ToString(), Group.Preset);
         Group.Color = FLinearColor::White;
     }
     bLegacyPresetsPending = false;
-}
-
-void ALightGroupsProbeState::SetPanelPriority(bool bNewPanelPriority)
-{
-    if (CanEditSavedState())
-    {
-        bPanelPriority = bNewPanelPriority;
-    }
 }
 
 FLightGroupsSavedMembership ALightGroupsProbeState::GetFixtureMembership(const AFGBuildableLightSource& Fixture) const
@@ -252,7 +244,7 @@ bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Gr
     }
     Groups.Add(GroupId, MoveTemp(Group));
     QueueRemoteStateUpdate();
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Saved light group %d: %s"), GroupId, *Groups.FindChecked(GroupId).Name);
+    UE_LOG(LogLightGroups, Display, TEXT("Saved light group %d: %s"), GroupId, *Groups.FindChecked(GroupId).Name);
     return true;
 }
 
@@ -279,7 +271,7 @@ bool ALightGroupsProbeState::DeleteGroup(int32 GroupId)
         }
     }
     QueueRemoteStateUpdate();
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Deleted light group %d"), GroupId);
+    UE_LOG(LogLightGroups, Display, TEXT("Deleted light group %d"), GroupId);
     return true;
 }
 
@@ -291,8 +283,8 @@ bool ALightGroupsProbeState::ShouldSave_Implementation() const
 void ALightGroupsProbeState::PreSaveGame_Implementation(int32, int32)
 {
     MigrateLegacyPresets();
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Saving fixture memberships: schema=%d count=%d priority=%s"),
-        SchemaVersion, Memberships.Num(), bPanelPriority ? TEXT("panel") : TEXT("group"));
+    UE_LOG(LogLightGroups, Display, TEXT("Saving fixture memberships: schema=%d count=%d"),
+        SchemaVersion, Memberships.Num());
 }
 
 void ALightGroupsProbeState::PostLoadGame_Implementation(int32, int32)
@@ -312,7 +304,7 @@ void ALightGroupsProbeState::PostLoadGame_Implementation(int32, int32)
             float& Intensity = Entry.Value.Intensity;
             if (FMath::IsFinite(Intensity) && Intensity < FLightGroupsSavedGroup::MinIntensity)
             {
-                UE_LOG(LogLightGroupsProbe, Display, TEXT("Raised old group %d intensity from %.3f to the native minimum"),
+                UE_LOG(LogLightGroups, Display, TEXT("Raised old group %d intensity from %.3f to the native minimum"),
                     Entry.Key, Intensity);
                 Intensity = FLightGroupsSavedGroup::MinIntensity;
             }
@@ -320,11 +312,11 @@ void ALightGroupsProbeState::PostLoadGame_Implementation(int32, int32)
         SchemaVersion = CurrentSchemaVersion;
         bLegacyPresetsPending = true;
     }
-    UE_LOG(LogLightGroupsProbe, Display, TEXT("Loaded fixture memberships: schema=%d count=%d priority=%s"),
-        SchemaVersion, Memberships.Num(), bPanelPriority ? TEXT("panel") : TEXT("group"));
+    UE_LOG(LogLightGroups, Display, TEXT("Loaded fixture memberships: schema=%d count=%d"),
+        SchemaVersion, Memberships.Num());
     if (SchemaVersion != CurrentSchemaVersion)
     {
-        UE_LOG(LogLightGroupsProbe, Warning, TEXT("Unsupported Light Groups save schema %d; saved state editing is disabled"), SchemaVersion);
+        UE_LOG(LogLightGroups, Warning, TEXT("Unsupported Light Groups save schema %d; saved state editing is disabled"), SchemaVersion);
     }
 }
 
