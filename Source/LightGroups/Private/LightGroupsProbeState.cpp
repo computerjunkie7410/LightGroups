@@ -244,7 +244,9 @@ bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Gr
     }
     Groups.Add(GroupId, MoveTemp(Group));
     QueueRemoteStateUpdate();
-    UE_LOG(LogLightGroups, Display, TEXT("Saved light group %d: %s"), GroupId, *Groups.FindChecked(GroupId).Name);
+    const FLightGroupsSavedGroup& Saved = Groups.FindChecked(GroupId);
+    UE_LOG(LogLightGroups, Display, TEXT("Saved light group %d: %s (night-only=%d enabled=%d)"),
+        GroupId, *Saved.Name, Saved.bNightOnly, Saved.bEnabled);
     return true;
 }
 

@@ -65,6 +65,20 @@ namespace LightGroups::FixtureControls
             return Input && Function->NumParms == 1 && Input->HasAnyPropertyFlags(CPF_Parm)
                 && !Input->HasAnyPropertyFlags(CPF_OutParm | CPF_ReturnParm) ? Input : nullptr;
         }
+
+        void SetToggleSelected(UWidget* Toggle, bool bSelected)
+        {
+            UFunction* SetSelected = Toggle ? Toggle->FindFunction(TEXT("SetIsSelected")) : nullptr;
+            const FBoolProperty* Selected = SetSelected ? FindFProperty<FBoolProperty>(SetSelected, TEXT("mIsSelected")) : nullptr;
+            const FBoolProperty* PlayAudio = SetSelected ? FindFProperty<FBoolProperty>(SetSelected, TEXT("mPlayAudio")) : nullptr;
+            if (Selected && PlayAudio && SetSelected->NumParms == 2)
+            {
+                FStructOnScope Arguments(SetSelected);
+                Selected->SetPropertyValue_InContainer(Arguments.GetStructMemory(), bSelected);
+                PlayAudio->SetPropertyValue_InContainer(Arguments.GetStructMemory(), false);
+                Toggle->ProcessEvent(SetSelected, Arguments.GetStructMemory());
+            }
+        }
     }
 
     const FLinearColor* FindPaletteColor(UFGInteractWidget& Window, int32 Index)
@@ -140,17 +154,7 @@ namespace LightGroups::FixtureControls
         CallRefreshEvent(Window, TEXT("UpdateColorSelector"));
         for (int32 Slot = 0; Slot < PresetCount; ++Slot)
         {
-            UWidget* Toggle = FindPresetToggle(Window, Slot);
-            UFunction* SetSelected = Toggle ? Toggle->FindFunction(TEXT("SetIsSelected")) : nullptr;
-            const FBoolProperty* Selected = SetSelected ? FindFProperty<FBoolProperty>(SetSelected, TEXT("mIsSelected")) : nullptr;
-            const FBoolProperty* PlayAudio = SetSelected ? FindFProperty<FBoolProperty>(SetSelected, TEXT("mPlayAudio")) : nullptr;
-            if (Selected && PlayAudio && SetSelected->NumParms == 2)
-            {
-                FStructOnScope Args(SetSelected);
-                Selected->SetPropertyValue_InContainer(Args.GetStructMemory(), Slot == SelectedSlot);
-                PlayAudio->SetPropertyValue_InContainer(Args.GetStructMemory(), false);
-                Toggle->ProcessEvent(SetSelected, Args.GetStructMemory());
-            }
+            SetToggleSelected(FindPresetToggle(Window, Slot), Slot == SelectedSlot);
         }
     }
 
@@ -223,6 +227,7 @@ namespace LightGroups::FixtureControls
             }
         }
         CallRefreshEvent(Window, TEXT("UpdateNightModeSelector"));
+        SetToggleSelected(Window.GetWidgetFromName(TEXT("mNightOnlyMode")), Actual.IsTimeOfDayAware);
         return true;
     }
 

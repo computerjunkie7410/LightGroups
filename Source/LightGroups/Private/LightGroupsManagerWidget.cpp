@@ -174,13 +174,11 @@ void ULightGroupsManagerWidget::SelectPreset(int32 Index)
 void ULightGroupsManagerWidget::ToggleNightMode()
 {
     Draft.bNightOnly = !Draft.bNightOnly;
-    NotifyDraftChanged();
 }
 
 void ULightGroupsManagerWidget::ToggleStandby()
 {
     Draft.bEnabled = !Draft.bEnabled;
-    NotifyDraftChanged();
 }
 
 void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor InitialColor)

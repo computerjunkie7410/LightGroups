@@ -26,13 +26,13 @@ class ULightGroupsDraftButton : public UButton
     GENERATED_BODY()
 
 public:
-    void BindTab(ULightGroupsProbeWidget& Widget, bool bManagerTab);
+    using FAction = void (ULightGroupsProbeWidget::*)();
+    void BindAction(ULightGroupsProbeWidget& Widget, FAction InAction);
 
 private:
-    void PrepareInput();
     UFUNCTION()
     void HandleClick();
 
     TWeakObjectPtr<ULightGroupsProbeWidget> Host;
-    bool bOpensManager = false;
+    FAction Action = nullptr;
 };

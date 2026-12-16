@@ -359,7 +359,12 @@ void ULightGroupsProbeWidget::UpdateVanillaPreview()
     const int32 SlotIndex = Actual.ColorSlotIndex;
     TGuardValue<bool> Refreshing(bRefreshingVanillaControls, true);
     // On open the Blueprint can already have the right control data and still show stale readouts.
-    if (!FixtureControls::RefreshSettings(*Window, Actual, bGroupControlled || bWasGroupControlled))
+    const bool bSettingsRefreshed = FixtureControls::RefreshSettings(*Window, Actual, bGroupControlled || bWasGroupControlled);
+    if (bGroupControlled || bWasGroupControlled)
+    {
+        FixtureControls::RefreshStandby(*Window, !Light->IsLightEnabled());
+    }
+    if (!bSettingsRefreshed)
     {
         return;
     }

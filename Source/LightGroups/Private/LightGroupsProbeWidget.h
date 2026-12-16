@@ -62,6 +62,9 @@ private:
     UFUNCTION()
     void OnDraftPaletteChanged();
     void SyncDraftPresentation();
+    bool CanChangeDraftControls() const;
+    void OnDraftNightOnlyClicked();
+    void OnDraftStandbyClicked();
     UFUNCTION()
     void OnDraftIntensityChanged(float Value);
     UFUNCTION()

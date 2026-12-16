@@ -30,32 +30,23 @@ void ULightGroupsDraftInput::HandleClick()
     }
 }
 
-void ULightGroupsDraftButton::PrepareInput()
+void ULightGroupsDraftButton::BindAction(ULightGroupsProbeWidget& Widget, FAction InAction)
 {
-    SetStyle(FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder"));
+    Host = &Widget;
+    Action = InAction;
+    FButtonStyle Style = FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder");
+    Style.SetNormalPadding(FMargin(0.f));
+    Style.SetPressedPadding(FMargin(0.f));
+    SetStyle(Style);
     SetVisibility(ESlateVisibility::Visible);
     SetIsEnabled(true);
     OnClicked.AddUniqueDynamic(this, &ULightGroupsDraftButton::HandleClick);
 }
 
-void ULightGroupsDraftButton::BindTab(ULightGroupsProbeWidget& Widget, bool bManagerTab)
-{
-    Host = &Widget;
-    bOpensManager = bManagerTab;
-    PrepareInput();
-}
-
 void ULightGroupsDraftButton::HandleClick()
 {
-    if (ULightGroupsProbeWidget* Widget = Host.Get())
+    if (ULightGroupsProbeWidget* Widget = Host.Get(); Widget && Action)
     {
-        if (bOpensManager)
-        {
-            Widget->OpenManagerTab();
-        }
-        else
-        {
-            Widget->OpenFixtureTab();
-        }
+        (Widget->*Action)();
     }
 }

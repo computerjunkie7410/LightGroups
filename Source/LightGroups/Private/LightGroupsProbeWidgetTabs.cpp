@@ -13,6 +13,7 @@
 #include "Components/NativeWidgetHost.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Engine/World.h"
 #include "FGBuildableSubsystem.h"
@@ -230,7 +231,8 @@ void ULightGroupsProbeWidget::InstallManagerTab()
         for (int32 Index : {0, ManagerTabIndex})
         {
             ULightGroupsDraftButton* Input = NewObject<ULightGroupsDraftButton>(HitAreas);
-            Input->BindTab(*this, Index == ManagerTabIndex);
+            Input->BindAction(*this, Index == ManagerTabIndex
+                ? &ULightGroupsProbeWidget::OpenManagerTab : &ULightGroupsProbeWidget::OpenFixtureTab);
             UCanvasPanelSlot* ButtonSlot = HitAreas->AddChildToCanvas(Input);
             ButtonSlot->SetPosition(FVector2D(ButtonSize.X * Index, 0.));
             ButtonSlot->SetSize(ButtonSize);
@@ -353,7 +355,7 @@ void ULightGroupsProbeWidget::EnterManager()
         ULightGroupsDraftInput* Input = NewObject<ULightGroupsDraftInput>(this);
         if (Control && Input->Bind(*Control, Event, [this, Action = MoveTemp(Action)]
             {
-                if (bManagerOpen && ManagerWidget && ManagerWidget->GetDraft() && !bRefreshingVanillaControls)
+                if (CanChangeDraftControls())
                 {
                     Action();
                 }
@@ -384,11 +386,40 @@ void ULightGroupsProbeWidget::EnterManager()
                 });
         }
     }
-    BindDraftControl(Window->GetWidgetFromName(TEXT("mNightOnlyMode")), TEXT("OnClicked"),
-        [this] { ManagerWidget->ToggleNightMode(); });
-    UUserWidget* Standby = Cast<UUserWidget>(Window->GetWidgetFromName(TEXT("mStandbyButton")));
-    BindDraftControl(Standby ? Standby->GetWidgetFromName(TEXT("mStandbyButton")) : nullptr,
-        TEXT("OnClicked"), [this] { ManagerWidget->ToggleStandby(); });
+
+    const auto BindDraftSwitch = [this, Canvas, Window](FName Name, ULightGroupsDraftButton::FAction Action)
+    {
+        UWidget* Visual = Window->GetWidgetFromName(Name);
+        const UCanvasPanelSlot* SourceSlot = Visual ? Cast<UCanvasPanelSlot>(Visual->Slot) : nullptr;
+        if (!SourceSlot || Visual->GetParent() != Canvas)
+        {
+            UE_LOG(LogLightGroups, Warning, TEXT("Could not find the stock group switch slot for %s"), *Name.ToString());
+            return;
+        }
+
+        // Keep the stock switch as the button's visual so its desired size drives the same canvas layout.
+        const FAnchorData Layout = SourceSlot->GetLayout();
+        const bool bAutoSize = SourceSlot->GetAutoSize();
+        const int32 ZOrder = SourceSlot->GetZOrder();
+        Visual->RemoveFromParent();
+
+        ULightGroupsDraftButton* Input = NewObject<ULightGroupsDraftButton>(Canvas);
+        Input->BindAction(*this, Action);
+        USizeBox* Display = NewObject<USizeBox>(Input);
+        Display->SetVisibility(ESlateVisibility::HitTestInvisible);
+        Display->SetContent(Visual);
+        UButtonSlot* ContentSlot = CastChecked<UButtonSlot>(Input->SetContent(Display));
+        ContentSlot->SetPadding(FMargin(0.f));
+        ContentSlot->SetHorizontalAlignment(HAlign_Fill);
+        ContentSlot->SetVerticalAlignment(VAlign_Fill);
+
+        UCanvasPanelSlot* InputSlot = Canvas->AddChildToCanvas(Input);
+        InputSlot->SetLayout(Layout);
+        InputSlot->SetAutoSize(bAutoSize);
+        InputSlot->SetZOrder(ZOrder);
+    };
+    BindDraftSwitch(TEXT("mNightOnlyMode"), &ULightGroupsProbeWidget::OnDraftNightOnlyClicked);
+    BindDraftSwitch(TEXT("mStandbyButton"), &ULightGroupsProbeWidget::OnDraftStandbyClicked);
 
     UNativeWidgetHost* Footer = NewObject<UNativeWidgetHost>(Canvas);
     Footer->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
@@ -421,6 +452,29 @@ void ULightGroupsProbeWidget::EnterManager()
 
     Buildables->mOnBuildableLightColorSlotsUpdated.AddUniqueDynamic(this, &ULightGroupsProbeWidget::OnDraftPaletteChanged);
     OnDraftPaletteChanged();
+}
+
+bool ULightGroupsProbeWidget::CanChangeDraftControls() const
+{
+    return bManagerOpen && ManagerWidget && ManagerWidget->GetDraft() && !bRefreshingVanillaControls;
+}
+
+void ULightGroupsProbeWidget::OnDraftNightOnlyClicked()
+{
+    if (CanChangeDraftControls())
+    {
+        ManagerWidget->ToggleNightMode();
+        QueuePreviewUpdate();
+    }
+}
+
+void ULightGroupsProbeWidget::OnDraftStandbyClicked()
+{
+    if (CanChangeDraftControls())
+    {
+        ManagerWidget->ToggleStandby();
+        QueuePreviewUpdate();
+    }
 }
 
 void ULightGroupsProbeWidget::OnDraftPaletteChanged()
