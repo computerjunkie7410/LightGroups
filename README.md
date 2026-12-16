@@ -1,19 +1,24 @@
 # Light Groups
 
-Create groups of factory lights and control them together, regardless of how they're wired.
+Create logical groups of factory lights and control them together, regardless of how they're wired.
 
 ## Features
 
-- **Group factory lights.** Supports street lights, flood light towers, wall-mounted flood lights, and ceiling lights.
-- **Set lighting for the whole group.** Choose a shared color preset, set brightness from 10% to 100%, turn lights on or off, or run them only at night. Editing a preset updates every light and group that uses it.
-- **Choose what controls connected lights.** Set whether the group or the Lights Control Panel takes priority in **Mod Savegame Settings → Light Groups → Control Priority**. The default is **Group Priority**.
-- **Keep assignments when building.** Middle-click to sample a light and place another in the same group. **Copy Settings** and **Paste Settings** also transfer group assignments. Pasting from an ungrouped light or a deleted group clears the destination's assignment.
-- **Keep your setup across sessions.** Groups, assignments, and control priority are saved with each world.
+- Grouped lights share a color preset, brightness, Night Only, and Standby when the group controls them.
+- Vanilla Lights Control Panels still work. Control Priority decides what controls a grouped light that is also covered by a panel.
+- Sample a light with the middle mouse button to place another in the same group. **Copy Settings** and **Paste Settings** also transfer group assignments.
+- Configure wall-mounted flood lights and ceiling lights directly, even without a Lights Control Panel.
 
-## Getting started
+## Getting Started
 
-Interact with a supported light and open the **Light Groups** tab. Choose **+ Add Group**, name it, select its settings, and click **Save**. To assign a light, use the **Group** dropdown in **Configure**. Use **Clear** to remove the assignment.
+1. Build a street light, flood light tower, wall-mounted flood light, or ceiling light.
+2. Target the light and use **Interact** (`E` by default) to open its configuration.
+3. Select the **Light Groups** tab at the top.
+4. Select **+ Add Group** and choose a color preset, brightness, **Night Only**, and **Standby**.
+5. Enter a group name and select **Save**.
+6. Select the light's tab at the top to return to its configuration.
+7. Select the group from the **Light Group** dropdown. Select **Clear** to remove the assignment.
 
-## Compatibility
+## Mod Settings
 
-Light Groups targets **Satisfactory 1.2.6** with **Satisfactory Mod Loader 3.12.1**. It supports single-player and dedicated-server play. Use matching Light Groups versions on the Steam client and dedicated server.
+Open **Mod Savegame Settings → Light Groups → Light Control → Control Priority**. **Group Priority** is the default. **Panel Priority** lets a connected panel control a grouped light it covers. Select **Apply** to update the lights in the current session. The setting is saved with the world.
