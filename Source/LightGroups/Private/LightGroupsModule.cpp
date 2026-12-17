@@ -5,8 +5,10 @@
 #include "Buildables/FGBuildableLightsControlPanel.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "FGFactoryClipboard.h"
 #include "FGGameMode.h"
+#include "FGGameState.h"
 #include "FGPlayerController.h"
 #include "FGPlayerState.h"
 #include "ModLoading/PluginModuleLoader.h"
@@ -14,6 +16,7 @@
 #include "Patching/NativeHookManager.h"
 #include "Patching/WidgetBlueprintHookManager.h"
 #include "Subsystem/SubsystemActorManager.h"
+#include "TimerManager.h"
 #include "UI/FGInteractWidget.h"
 #include "UObject/UnrealType.h"
 
@@ -27,6 +30,14 @@ namespace
     {
         UWorld* World = Actor.GetWorld();
         return World && World->GetNetMode() != NM_Client ? ALightGroupsRuntimeSubsystem::Find(*World) : nullptr;
+    }
+
+    void RecordPanelApplication(AFGBuildableLightsControlPanel& Panel)
+    {
+        if (ALightGroupsRuntimeSubsystem* Runtime = FindRuntimeSubsystem(Panel))
+        {
+            Runtime->RecordPanelApplication(Panel);
+        }
     }
 
     struct FLightClipboardMembership
@@ -133,6 +144,10 @@ public:
             {
                 Runtime->ForgetLight(*Light, Reason);
             }
+            if (Reason == EEndPlayReason::Destroyed || Reason == EEndPlayReason::RemovedFromWorld)
+            {
+                QueueFixturePoolRefresh(*Light);
+            }
         });
 
         CopySettingsHook = SUBSCRIBE_METHOD_AFTER(IFGFactoryClipboardInterface::Execute_CopySettings,
@@ -224,6 +239,10 @@ public:
             {
                 Runtime->QueueFixtureRestore(*Light);
             }
+            else if (Light->GetNetMode() == NM_Client && ALightGroupsRuntimeSubsystem::FindControllingGroup(*Light))
+            {
+                ALightGroupsRuntimeSubsystem::RefreshFixtureColor(*Light);
+            }
         });
         PanelBeginPlayHook = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGBuildableControlPanelHost, BeginPlay, [](AFGBuildableControlPanelHost* Host)
         {
@@ -235,6 +254,24 @@ public:
                 }
             }
         });
+        PanelControlDataHook = SUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightControlData,
+            [](auto&, AFGBuildableLightsControlPanel* Panel, FLightSourceControlData)
+            {
+                RecordPanelApplication(*Panel);
+            });
+        PanelApplyDataHook = SUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightDataOnControlledLights,
+            [](auto&, AFGBuildableLightsControlPanel* Panel, FLightSourceControlData)
+            {
+                RecordPanelApplication(*Panel);
+            });
+        PanelEnabledHook = SUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightEnabled,
+            [](auto&, AFGBuildableLightsControlPanel* Panel, bool bEnabled)
+            {
+                if (Panel->IsLightEnabled() != bEnabled)
+                {
+                    RecordPanelApplication(*Panel);
+                }
+            });
         ControlDataHook = SUBSCRIBE_METHOD(AFGBuildableLightSource::SetLightControlData,
             [](auto& Scope, AFGBuildableLightSource* Light, FLightSourceControlData Data)
         {
@@ -264,12 +301,37 @@ public:
         });
         if (!IsRunningDedicatedServer())
         {
-            PaletteHook = SUBSCRIBE_METHOD_AFTER(AFGBuildableLightSource::OnLightColorSlotsUpdated,
-                [](AFGBuildableLightSource* Light, const TArray<FLinearColor>&)
+            PaletteHook = SUBSCRIBE_METHOD(AFGBuildableLightSource::OnLightColorSlotsUpdated,
+                [](auto& Scope, AFGBuildableLightSource* Light, const TArray<FLinearColor>& Colors)
             {
+                if (const FLightGroupsSavedGroup* Group = ALightGroupsRuntimeSubsystem::FindControllingGroup(*Light))
+                {
+                    Scope(Light, Group->Palette.ToArray());
+                }
+                else
+                {
+                    Scope(Light, Colors);
+                }
+                LightGroups::OnLightChanged.Broadcast(*Light);
+            });
+            ControlDataRepHook = SUBSCRIBE_METHOD_AFTER(AFGBuildableLightSource::OnRep_LightControlData,
+                [](AFGBuildableLightSource* Light)
+            {
+                if (ALightGroupsRuntimeSubsystem::FindControllingGroup(*Light))
+                {
+                    ALightGroupsRuntimeSubsystem::RefreshFixtureColor(*Light);
+                }
                 LightGroups::OnLightChanged.Broadcast(*Light);
             });
         }
+        PaletteLoadedHook = SUBSCRIBE_METHOD_AFTER(IFGSaveInterface::Execute_PostLoadGame,
+            [](UObject* Object, int32, int32)
+        {
+            if (AFGGameState* GameState = Cast<AFGGameState>(Object))
+            {
+                ALightGroupsProbeState::MarkWorldPaletteLoaded(*GameState);
+            }
+        });
         UseHook = SUBSCRIBE_UOBJECT_METHOD_AFTER(AFGBuildable, OnUse_Implementation, [](AFGBuildable* Buildable, AFGCharacterPlayer*, const FUseState&)
         {
             if (AFGBuildableLightsControlPanel* LightPanel = Cast<AFGBuildableLightsControlPanel>(Buildable))
@@ -308,6 +370,26 @@ public:
         if (PanelBeginPlayHook.IsValid())
         {
             UNSUBSCRIBE_UOBJECT_METHOD(AFGBuildableControlPanelHost, BeginPlay, PanelBeginPlayHook);
+        }
+        if (PaletteLoadedHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(IFGSaveInterface::Execute_PostLoadGame, PaletteLoadedHook);
+        }
+        if (ControlDataRepHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(AFGBuildableLightSource::OnRep_LightControlData, ControlDataRepHook);
+        }
+        if (PanelControlDataHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightControlData, PanelControlDataHook);
+        }
+        if (PanelApplyDataHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightDataOnControlledLights, PanelApplyDataHook);
+        }
+        if (PanelEnabledHook.IsValid())
+        {
+            UNSUBSCRIBE_METHOD(AFGBuildableLightsControlPanel::SetLightEnabled, PanelEnabledHook);
         }
         if (PaletteHook.IsValid())
         {
@@ -361,15 +443,93 @@ private:
 
     FDelegateHandle WorldInitialized;
     FDelegateHandle GameModeInitialized;
+    static void QueueFixturePoolRefresh(AFGBuildableLightSource& RemovedLight)
+    {
+        UWorld* World = RemovedLight.GetWorld();
+        if (!World || World->bIsTearingDown || World->GetNetMode() == NM_DedicatedServer)
+        {
+            return;
+        }
+        ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*World);
+        if (!State || State->FixturePoolRefreshTimer.IsValid())
+        {
+            return;
+        }
+
+        // The pool can lose projected light while the fixture still has the correct mesh tint.
+        // Refresh once after the removal batch so equal colors do not bypass the pool update.
+        State->FixturePoolRefreshTimer = World->GetTimerManager().SetTimerForNextTick(
+            FTimerDelegate::CreateWeakLambda(State, [State]
+        {
+            State->FixturePoolRefreshTimer.Invalidate();
+            UWorld* CurrentWorld = State->GetWorld();
+            if (!CurrentWorld || CurrentWorld->bIsTearingDown)
+            {
+                return;
+            }
+            const bool bRemoteClient = CurrentWorld->GetNetMode() == NM_Client;
+            const auto Refresh = [bRemoteClient](AFGBuildableLightSource* Light)
+            {
+                if (!Light || Light->IsActorBeingDestroyed() || Light->GetIsDismantled() || !Light->HasActorBegunPlay()
+                    || !Light->HasPower() || !Light->ShouldLightBeOn())
+                {
+                    return;
+                }
+                const FLightGroupsSavedGroup* Group = ALightGroupsRuntimeSubsystem::FindControllingGroup(*Light);
+                if (Group)
+                {
+                    const int32 Slot = Light->GetLightControlData().ColorSlotIndex;
+                    if (!FLightGroupsPalette::IsValidSlot(Slot))
+                    {
+                        return;
+                    }
+                    if (!Light->GetCurrentLightColor().Equals(Group->Palette[Slot]))
+                    {
+                        ALightGroupsRuntimeSubsystem::RefreshFixtureColor(*Light);
+                        return;
+                    }
+                }
+                else if (!bRemoteClient)
+                {
+                    return;
+                }
+
+                // Keep the fixture's current control data and reapply its local projection.
+                Light->UpdateMeshDataAndHandles();
+            };
+
+            if (bRemoteClient)
+            {
+                // Unassigned lights do not appear in the replicated group membership map.
+                for (TActorIterator<AFGBuildableLightSource> Light(CurrentWorld); Light; ++Light)
+                {
+                    Refresh(*Light);
+                }
+            }
+            else
+            {
+                for (const auto& Entry : State->LoadedMembers)
+                {
+                    Refresh(Entry.Value.Get());
+                }
+            }
+        }));
+    }
+
     FDelegateHandle EndPlayHook;
     FDelegateHandle CopySettingsHook;
     FDelegateHandle FactoryPasteHook;
     FDelegateHandle PasteSettingsHook;
     FDelegateHandle LightBeginPlayHook;
     FDelegateHandle PanelBeginPlayHook;
+    FDelegateHandle PanelControlDataHook;
+    FDelegateHandle PanelApplyDataHook;
+    FDelegateHandle PanelEnabledHook;
     FDelegateHandle ControlDataHook;
     FDelegateHandle EnabledHook;
     FDelegateHandle PaletteHook;
+    FDelegateHandle PaletteLoadedHook;
+    FDelegateHandle ControlDataRepHook;
     FDelegateHandle UseHook;
     TMap<TWeakObjectPtr<UFGFactoryClipboardSettings>, FLightClipboardMembership> ClipboardMemberships;
     FFactoryPasteContext FactoryPaste;

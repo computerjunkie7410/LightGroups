@@ -14,6 +14,7 @@ $parameters = @{
     PackageVerifier = Join-Path $PSScriptRoot 'Verify-Package.ps1'
     EnginePath = $EnginePath
     GamePath = $GamePath
+    PakRulesPath = Join-Path $PSScriptRoot "PackageRules.ini"
     DisableUBA = $DisableUBA
 }
 if ($ServerArchive) {

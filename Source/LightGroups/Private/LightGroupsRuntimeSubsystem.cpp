@@ -4,6 +4,7 @@
 #include "Buildables/FGBuildableLightsControlPanel.h"
 #include "Buildables/FGBuildableLightSource.h"
 #include "Engine/World.h"
+#include "FGBuildableSubsystem.h"
 #include "SessionSettings/SessionSettingsManager.h"
 #include "Subsystem/SubsystemActorManager.h"
 #include "TimerManager.h"
@@ -30,24 +31,78 @@ ALightGroupsRuntimeSubsystem* ALightGroupsRuntimeSubsystem::Find(UWorld& World)
     return Manager ? Manager->GetSubsystemActor<ALightGroupsRuntimeSubsystem>() : nullptr;
 }
 
+const FLightGroupsSavedGroup* ALightGroupsRuntimeSubsystem::FindControllingGroup(AFGBuildableLightSource& Light)
+{
+    UWorld* World = Light.GetWorld();
+    if (!World || World->bIsTearingDown)
+    {
+        return nullptr;
+    }
+    if (ALightGroupsRuntimeSubsystem* Runtime = Find(*World))
+    {
+        const FMember* Member = Runtime->Members.Find(&Light);
+        return Member && Member->bGroupApplied ? Runtime->GetGroups().Find(Member->GroupId) : nullptr;
+    }
+    const ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*World);
+    return State && !State->HasAuthority() ? State->FindControllingGroup(Light) : nullptr;
+}
+
+void ALightGroupsRuntimeSubsystem::RefreshFixtureColor(AFGBuildableLightSource& Light)
+{
+    if (!Light.HasActorBegunPlay() || Light.GetIsDismantled() || Light.GetNetMode() == NM_DedicatedServer)
+    {
+        return;
+    }
+    const int32 Slot = Light.GetLightControlData().ColorSlotIndex;
+    if (!FLightGroupsPalette::IsValidSlot(Slot))
+    {
+        return;
+    }
+    if (const FLightGroupsSavedGroup* Group = FindControllingGroup(Light))
+    {
+        if (Group->Palette[Slot] != Light.GetCurrentLightColor())
+        {
+            Light.OnLightColorSlotsUpdated(Group->Palette.ToArray());
+        }
+    }
+    else if (const AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(Light.GetWorld()))
+    {
+        const TArray<FLinearColor> Colors = Buildables->GetBuildableLightColorSlots();
+        if (Colors.IsValidIndex(Slot) && Colors[Slot] != Light.GetCurrentLightColor())
+        {
+            Light.OnLightColorSlotsUpdated(Colors);
+        }
+    }
+}
+
 void ALightGroupsRuntimeSubsystem::BeginPlay()
 {
     Super::BeginPlay();
+    QueueMembershipRestore();
+}
+
+void ALightGroupsRuntimeSubsystem::QueueMembershipRestore()
+{
     // Allow fixtures and panels to finish BeginPlay before restoring saved memberships.
     GetWorldTimerManager().SetTimerForNextTick(this, &ALightGroupsRuntimeSubsystem::RestoreLoadedMemberships);
 }
 
 void ALightGroupsRuntimeSubsystem::TrackPanel(AFGBuildableLightsControlPanel& LightPanel)
 {
-    KnownPanels.Add(&LightPanel);
+    KnownPanels.FindOrAdd(&LightPanel);
     LightPanel.mOnControlledBuildablesChanged.AddUniqueDynamic(this, &ALightGroupsRuntimeSubsystem::OnCoverageChanged);
     LightPanel.OnEndPlay.AddUniqueDynamic(this, &ALightGroupsRuntimeSubsystem::OnPanelEnded);
+}
+
+void ALightGroupsRuntimeSubsystem::RecordPanelApplication(AFGBuildableLightsControlPanel& LightPanel)
+{
+    KnownPanels.FindOrAdd(&LightPanel) = ++PanelApplicationSequence;
 }
 
 void ALightGroupsRuntimeSubsystem::RestoreLoadedMemberships()
 {
     ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
-    if (!State || !State->CanEditSavedState())
+    if (bReadyToRestoreFixtures || !State || !State->CanEditSavedState())
     {
         return;
     }
@@ -221,18 +276,36 @@ void ALightGroupsRuntimeSubsystem::AssignCopiedGroup(AFGBuildableLightSource& Li
 bool ALightGroupsRuntimeSubsystem::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Group, FText& Error)
 {
     ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld());
-    if (!State || !State->SaveGroup(GroupId, MoveTemp(Group), Error))
+    if (!State)
     {
         return false;
     }
-    for (auto& Entry : Members)
+
+    const FLightGroupsSavedGroup* Previous = State->GetGroups().Find(GroupId);
+    const TOptional<FLightGroupsSavedGroup> Before = Previous ? TOptional<FLightGroupsSavedGroup>(*Previous)
+        : TOptional<FLightGroupsSavedGroup>();
+    if (!State->SaveGroup(GroupId, MoveTemp(Group), Error))
     {
-        if (AFGBuildableLightSource* Light = Entry.Key.Get(); Light && Entry.Value.GroupId == GroupId && !Light->GetIsDismantled())
+        return false;
+    }
+    if (Before.IsSet())
+    {
+        const FLightGroupsSavedGroup& Saved = State->GetGroups().FindChecked(GroupId);
+        const bool bFixtureSettingsChanged = Saved.Intensity != Before->Intensity || Saved.bEnabled != Before->bEnabled
+            || Saved.bNightOnly != Before->bNightOnly || !Saved.HasSameSelectedColor(*Before);
+        if (bFixtureSettingsChanged)
         {
-            Reconcile(*Light, Entry.Value);
-            LightGroups::OnLightChanged.Broadcast(*Light);
+            for (auto& [Fixture, Membership] : Members)
+            {
+                if (AFGBuildableLightSource* Light = Fixture.Get(); Light && Membership.GroupId == GroupId
+                    && Membership.bGroupApplied && !Light->GetIsDismantled())
+                {
+                    Reconcile(*Light, Membership);
+                }
+            }
         }
     }
+    ALightGroupsProbeState::OnRemoteStateChanged.Broadcast(*GetWorld());
     return true;
 }
 
@@ -295,15 +368,20 @@ void ALightGroupsRuntimeSubsystem::ApplyPanel(AFGBuildableLightSource& Light, AF
 void ALightGroupsRuntimeSubsystem::Reconcile(AFGBuildableLightSource& Light, FMember& Member)
 {
     AFGBuildableLightsControlPanel* CoveringPanel = nullptr;
-    bool bMultiplePanels = false;
-    for (const TWeakObjectPtr<AFGBuildableLightsControlPanel>& Entry : KnownPanels)
+    uint64 LatestApplication = 0;
+    for (const auto& [Panel, Application] : KnownPanels)
     {
-        AFGBuildableLightsControlPanel* Candidate = Entry.Get();
+        AFGBuildableLightsControlPanel* Candidate = Panel.Get();
         if (Candidate && !Candidate->GetIsDismantled()
             && Candidate->GetControlledBuildables(AFGBuildableLightSource::StaticClass()).Contains(&Light))
         {
-            bMultiplePanels |= CoveringPanel != nullptr;
-            CoveringPanel = Candidate;
+            // Panel applications overwrite fixture settings in call order. Use a stable fallback before any write.
+            if (!CoveringPanel || Application > LatestApplication
+                || (Application == LatestApplication && Candidate->GetPathName() < CoveringPanel->GetPathName()))
+            {
+                CoveringPanel = Candidate;
+                LatestApplication = Application;
+            }
         }
     }
 
@@ -330,21 +408,28 @@ void ALightGroupsRuntimeSubsystem::Reconcile(AFGBuildableLightSource& Light, FMe
     }
     else if (bHadGroup)
     {
-        if (CoveringPanel && !bMultiplePanels)
+        if (CoveringPanel)
         {
             ApplyPanel(Light, *CoveringPanel);
         }
-        else if (!CoveringPanel)
+        else
         {
             const AFGBuildableLightSource* Defaults = Light.GetClass()->GetDefaultObject<AFGBuildableLightSource>();
             Light.SetLightControlData(Defaults->GetLightControlData());
             Light.SetLightEnabled(Defaults->IsLightEnabled());
         }
-        // Overlapping coverage is left to the next native panel application.
     }
     if (ALightGroupsProbeState* State = ALightGroupsProbeState::Find(*GetWorld()))
     {
         State->SetMembership(Light, Member);
+    }
+    if (bHadGroup || Member.bGroupApplied)
+    {
+        RefreshFixtureColor(Light);
+    }
+    if (bHadGroup != Member.bGroupApplied)
+    {
+        LightGroups::OnLightChanged.Broadcast(Light);
     }
 }
 

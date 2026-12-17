@@ -26,8 +26,6 @@ public:
     void Server_SaveGroup(int64 RequestId, int32 GroupId, const FLightGroupsSavedGroup& Draft);
     UFUNCTION(Server, Reliable)
     void Server_DeleteGroup(int64 RequestId, int32 GroupId, int64 ExpectedRevision, int32 ExpectedCount);
-    UFUNCTION(Server, Reliable)
-    void Server_SetPreset(int64 RequestId, int32 Slot, FLinearColor ExpectedColor, FLinearColor Color);
 
     int64 NextRequestId() { return ++LastIssuedRequestId; }
     TMulticastDelegate<void(int64, int32, const FLightGroupsSavedGroup&, const FText&)> OnGroupOperationFinished;

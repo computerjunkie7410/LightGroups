@@ -16,7 +16,6 @@
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Engine/World.h"
-#include "FGBuildableSubsystem.h"
 #include "LightGroupsDraftButton.h"
 #include "LightGroupsFixtureControls.h"
 #include "LightGroupsManagerWidget.h"
@@ -304,9 +303,8 @@ void ULightGroupsProbeWidget::EnterManager()
 {
     UNamedSlot* Body = FixtureBody.Get();
     UFGInteractWidget* FixtureWindow = GetTypedOuter<UFGInteractWidget>();
-    AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld());
     const TSharedPtr<SWidget> BodySlate = Body ? Body->GetCachedWidget() : nullptr;
-    if (!BodySlate || !FixtureWindow || !ManagerWidget || !Buildables)
+    if (!BodySlate || !FixtureWindow || !ManagerWidget)
     {
         return;
     }
@@ -377,13 +375,7 @@ void ULightGroupsProbeWidget::EnterManager()
         if (Swatch)
         {
             BindDraftControl(Swatch->GetWidgetFromName(TEXT("Button_1")), TEXT("OnClicked"),
-                [this, Window, Index]
-                {
-                    if (const FLinearColor* Color = FixtureControls::FindPaletteColor(*Window, Index))
-                    {
-                        ManagerWidget->OpenPresetEditor(Index, *Color);
-                    }
-                });
+                [this, Index] { ManagerWidget->OpenPresetEditor(Index); });
         }
     }
 
@@ -450,8 +442,7 @@ void ULightGroupsProbeWidget::EnterManager()
             ]
         ]);
 
-    Buildables->mOnBuildableLightColorSlotsUpdated.AddUniqueDynamic(this, &ULightGroupsProbeWidget::OnDraftPaletteChanged);
-    OnDraftPaletteChanged();
+    RefreshManagerDraft();
 }
 
 bool ULightGroupsProbeWidget::CanChangeDraftControls() const
@@ -477,17 +468,6 @@ void ULightGroupsProbeWidget::OnDraftStandbyClicked()
     }
 }
 
-void ULightGroupsProbeWidget::OnDraftPaletteChanged()
-{
-    UFGInteractWidget* Window = DraftWindow;
-    AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld());
-    if (!Window || !Buildables || !FixtureControls::SetPalette(*Window, Buildables->GetBuildableLightColorSlots()))
-    {
-        return;
-    }
-    RefreshManagerDraft();
-}
-
 void ULightGroupsProbeWidget::LeaveManager()
 {
     if (!bManagerOpen)
@@ -495,10 +475,6 @@ void ULightGroupsProbeWidget::LeaveManager()
         return;
     }
     bManagerOpen = false;
-    if (AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld()))
-    {
-        Buildables->mOnBuildableLightColorSlotsUpdated.RemoveDynamic(this, &ULightGroupsProbeWidget::OnDraftPaletteChanged);
-    }
     ManagerWidget->CancelEdit();
     if (UNamedSlot* Body = FixtureBody.Get())
     {
@@ -561,6 +537,7 @@ void ULightGroupsProbeWidget::RefreshManagerDraft()
         Data.IsTimeOfDayAware = Draft->bNightOnly;
         Data.ColorSlotIndex = FMath::Max(0, Draft->Preset);
         TGuardValue<bool> Refreshing(bRefreshingVanillaControls, true);
+        FixtureControls::SetPalette(*Window, Draft->Palette.ToArray());
         FixtureControls::RefreshSettings(*Window, Data, true);
         FixtureControls::RenderPreviewColor(*Window, Data.ColorSlotIndex);
         FixtureControls::RefreshPresetSelection(*Window, Data.ColorSlotIndex);

@@ -1,4 +1,5 @@
 #include "LightGroupsProbeWidget.h"
+#include "FGBuildableSubsystem.h"
 #include "LightGroupsRemoteCallObject.h"
 #include "FGPlayerController.h"
 
@@ -352,19 +353,29 @@ void ULightGroupsProbeWidget::UpdateVanillaPreview()
         return;
     }
 
+    const FLightGroupsSavedGroup* Group = ALightGroupsRuntimeSubsystem::FindControllingGroup(*Light);
     const bool bWasGroupControlled = !DisabledEditingControls.IsEmpty();
     const bool bGroupControlled = UpdateFixtureEditLock(*Window, *Light);
     RefreshGroupSelection();
     const FLightSourceControlData Actual = Light->GetLightControlData();
     const int32 SlotIndex = Actual.ColorSlotIndex;
     TGuardValue<bool> Refreshing(bRefreshingVanillaControls, true);
+    bool bPaletteSet = false;
+    if (Group)
+    {
+        bPaletteSet = FixtureControls::SetPalette(*Window, Group->Palette.ToArray());
+    }
+    else if (const AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld()))
+    {
+        bPaletteSet = FixtureControls::SetPalette(*Window, Buildables->GetBuildableLightColorSlots());
+    }
     // On open the Blueprint can already have the right control data and still show stale readouts.
     const bool bSettingsRefreshed = FixtureControls::RefreshSettings(*Window, Actual, bGroupControlled || bWasGroupControlled);
     if (bGroupControlled || bWasGroupControlled)
     {
         FixtureControls::RefreshStandby(*Window, !Light->IsLightEnabled());
     }
-    if (!bSettingsRefreshed)
+    if (!bSettingsRefreshed && !bPaletteSet)
     {
         return;
     }

@@ -3,7 +3,6 @@
 #include "FGBlueprintFunctionLibrary.h"
 #include "FGBuildableSubsystem.h"
 #include "FGCharacterPlayer.h"
-#include "FGGameState.h"
 #include "FGPlayerController.h"
 #include "LightGroupsRuntimeSubsystem.h"
 #include "Net/UnrealNetwork.h"
@@ -39,22 +38,7 @@ namespace
         return Error.IsEmpty() && Save();
     }
 
-    FText ApplyPresetIfCurrent(TConstArrayView<FLinearColor> Palette, int32 Slot, FLinearColor ExpectedColor,
-        FLinearColor Color, TFunctionRef<void()> Apply)
-    {
-        if (Slot < 0 || Slot > 6 || !Palette.IsValidIndex(Slot)
-            || !FMath::IsFinite(Color.R) || !FMath::IsFinite(Color.G) || !FMath::IsFinite(Color.B)
-            || Color.GetMin() < 0.f || Color.GetMax() > 1.f || !FMath::IsFinite(Color.A))
-        {
-            return LOCTEXT("InvalidPreset", "The preset color could not be applied.");
-        }
-        if (!Palette[Slot].Equals(ExpectedColor))
-        {
-            return LOCTEXT("StalePreset", "This preset changed. Reopen the color picker to start from its current color.");
-        }
-        Apply();
-        return FText::GetEmpty();
-    }
+
 }
 
 void ULightGroupsRemoteCallObject::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -181,20 +165,6 @@ void ULightGroupsRemoteCallObject::Server_DeleteGroup_Implementation(
     Client_GroupOperationFinished(Id, GroupId, {}, Error);
 }
 
-void ULightGroupsRemoteCallObject::Server_SetPreset_Implementation(
-    int64 Id, int32 Slot, FLinearColor ExpectedColor, FLinearColor Color)
-{
-    ALightGroupsProbeState* State = GetEditableState();
-    UWorld* World = State ? GetWorld() : nullptr;
-    AFGGameState* GameState = World ? World->GetGameState<AFGGameState>() : nullptr;
-    const AFGBuildableSubsystem* Buildables = World ? AFGBuildableSubsystem::Get(World) : nullptr;
-    const TArray<FLinearColor> Palette = GameState && Buildables
-        ? Buildables->GetBuildableLightColorSlots() : TArray<FLinearColor>();
-    const FText Error = ApplyPresetIfCurrent(Palette, Slot, ExpectedColor, Color,
-        [&] { GameState->Server_SetBuildableLightColorSlot(static_cast<uint8>(Slot), Color); });
-    Client_GroupOperationFinished(Id, 0, {}, Error);
-}
-
 void ULightGroupsRemoteCallObject::Client_GroupOperationFinished_Implementation(
     int64 Id, int32 GroupId, const FLightGroupsSavedGroup& Group, const FText& Error)
 {
@@ -219,6 +189,17 @@ bool FLightGroupsStaleEditTest::RunTest(const FString& Parameters)
     {
         return false;
     }
+    ALightGroupsProbeState* LegacyState = World->SpawnActor<ALightGroupsProbeState>();
+    if (!TestNotNull(TEXT("Save actor with no serialized schema value"), LegacyState))
+    {
+        return false;
+    }
+    LegacyState->PostLoadGame_Implementation(0, 0);
+    LegacyState->DispatchBeginPlay();
+    TestFalse(TEXT("An omitted schema value waits for legacy palette migration"), LegacyState->CanEditSavedState());
+
+    State->DispatchBeginPlay();
+    TestTrue(TEXT("A fresh save actor can edit without migration"), State->CanEditSavedState());
     int32 GroupId = 1;
     FLightGroupsSavedGroup FirstDraft = State->GetGroups().FindChecked(GroupId);
     FLightGroupsSavedGroup SecondDraft = FirstDraft;
@@ -231,6 +212,7 @@ bool FLightGroupsStaleEditTest::RunTest(const FString& Parameters)
 
     FirstDraft.Name = TEXT("First editor");
     FirstDraft.Intensity = 0.75f;
+    FirstDraft.Palette[0] = FLinearColor(0.3f, 0.4f, 0.9f, 2.f);
     if (!TestTrue(TEXT("The first draft is accepted"), Submit(FirstDraft)))
     {
         return false;
@@ -240,6 +222,7 @@ bool FLightGroupsStaleEditTest::RunTest(const FString& Parameters)
 
     SecondDraft.Name = TEXT("Second editor");
     SecondDraft.Intensity = 0.25f;
+    SecondDraft.Palette[0] = FLinearColor::Red;
     TestFalse(TEXT("The second draft cannot overwrite the first"), Submit(SecondDraft));
     TestTrue(TEXT("The request returns the stale-group error"),
         Error.EqualTo(LOCTEXT("StaleGroup", "This group changed. Select it again to load the latest settings before editing.")));
@@ -249,6 +232,25 @@ bool FLightGroupsStaleEditTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("The accepted revision survives"), AfterRejection.Revision, Accepted.Revision);
     TestFalse(TEXT("A delete confirmed against the old revision is rejected"),
         CheckGroupRevision(*State, GroupId, SecondDraft.Revision).IsEmpty());
+
+    TestTrue(TEXT("The accepted palette survives"), AfterRejection.Palette.ToArray() == Accepted.Palette.ToArray());
+    TestEqual(TEXT("Edited alpha is normalized"), Accepted.Palette[0].A, 1.f);
+    FLightGroupsSavedGroup Invalid = Accepted;
+    Invalid.Intensity = 0.5f;
+    Invalid.Palette[0].R = 2.f;
+    TestFalse(TEXT("An invalid color rejects the whole draft"), Submit(Invalid));
+    const FLightGroupsSavedGroup& AfterInvalid = State->GetGroups().FindChecked(GroupId);
+    TestEqual(TEXT("Invalid edit preserves intensity"), AfterInvalid.Intensity, Accepted.Intensity);
+    TestEqual(TEXT("Invalid edit preserves revision"), AfterInvalid.Revision, Accepted.Revision);
+    TestTrue(TEXT("Invalid edit preserves palette"), AfterInvalid.Palette.ToArray() == Accepted.Palette.ToArray());
+
+    int32 NewId = 0;
+    Invalid.Name = TEXT("New group");
+    TestFalse(TEXT("Invalid creation is rejected"), State->SaveGroup(NewId, Invalid, Error));
+    TestEqual(TEXT("Invalid creation does not allocate an ID"), NewId, 0);
+    Invalid.Palette = FLightGroupsPalette::FactoryDefaults();
+    TestTrue(TEXT("Valid creation succeeds"), State->SaveGroup(NewId, Invalid, Error));
+    TestEqual(TEXT("The first valid creation gets the next ID"), NewId, 3);
 
     SecondDraft = AfterRejection;
     SecondDraft.Intensity = 0.50f;
@@ -267,41 +269,6 @@ bool FLightGroupsStaleEditTest::RunTest(const FString& Parameters)
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightGroupsStalePresetTest, "LightGroups.Multiplayer.StalePreset",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-
-bool FLightGroupsStalePresetTest::RunTest(const FString& Parameters)
-{
-    constexpr int32 Slot = 6;
-    TArray<FLinearColor> Palette;
-    Palette.Init(FLinearColor::White, Slot + 1);
-    const FLinearColor Original = Palette[Slot];
-    const FLinearColor FirstColor(FColor::FromHex(TEXT("FF6C6C")));
-    const FLinearColor SecondColor(FColor::FromHex(TEXT("6CFFD6")));
-    int32 Writes = 0;
-    const auto Submit = [&](FLinearColor Expected, FLinearColor Color)
-    {
-        return ApplyPresetIfCurrent(Palette, Slot, Expected, Color, [&]
-        {
-            Palette[Slot] = Color;
-            ++Writes;
-        });
-    };
-
-    TestTrue(TEXT("The first edit succeeds"), Submit(Original, FirstColor).IsEmpty());
-    const FText Conflict = Submit(Original, SecondColor);
-    TestTrue(TEXT("The old picker receives the stale-preset error"),
-        Conflict.EqualTo(LOCTEXT("StalePreset", "This preset changed. Reopen the color picker to start from its current color.")));
-    TestTrue(TEXT("The first edit survives the stale confirmation"), Palette[Slot] == FirstColor);
-    TestEqual(TEXT("The stale confirmation does not call the palette writer"), Writes, 1);
-
-    const FLinearColor ReopenedColor = Palette[Slot];
-    TestTrue(TEXT("Reopening with the current color allows the edit"), Submit(ReopenedColor, SecondColor).IsEmpty());
-    TestTrue(TEXT("The confirmed color is applied to the target slot"), Palette[Slot] == SecondColor);
-    TestTrue(TEXT("The adjacent slot is unchanged"), Palette[Slot - 1] == FLinearColor::White);
-    TestEqual(TEXT("Only accepted edits call the palette writer"), Writes, 2);
-    return true;
-}
 #endif
 
 #undef LOCTEXT_NAMESPACE

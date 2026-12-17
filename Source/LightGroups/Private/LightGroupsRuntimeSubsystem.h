@@ -24,7 +24,11 @@ class ALightGroupsRuntimeSubsystem : public AModSubsystem
 public:
     ALightGroupsRuntimeSubsystem();
     static ALightGroupsRuntimeSubsystem* Find(UWorld& World);
+    static const FLightGroupsSavedGroup* FindControllingGroup(AFGBuildableLightSource& Light);
+    static void RefreshFixtureColor(AFGBuildableLightSource& Light);
+    void QueueMembershipRestore();
     void TrackPanel(AFGBuildableLightsControlPanel& LightPanel);
+    void RecordPanelApplication(AFGBuildableLightsControlPanel& LightPanel);
     void QueueFixtureRestore(AFGBuildableLightSource& Light);
     void RecheckAssignments();
     void ForgetLight(AFGBuildableLightSource& Light, EEndPlayReason::Type Reason);
@@ -56,7 +60,8 @@ private:
     void RestoreFixtureMembership(AFGBuildableLightSource& Light);
     static void ApplyPanel(AFGBuildableLightSource& Light, AFGBuildableLightsControlPanel& LightPanel);
 
-    TSet<TWeakObjectPtr<AFGBuildableLightsControlPanel>> KnownPanels;
+    TMap<TWeakObjectPtr<AFGBuildableLightsControlPanel>, uint64> KnownPanels;
+    uint64 PanelApplicationSequence = 0;
     TMap<TWeakObjectPtr<AFGBuildableLightSource>, FMember> Members;
     TWeakObjectPtr<AFGBuildableLightSource> ApplyingLight;
     bool bPanelPriority = false;

@@ -12,6 +12,21 @@ class SEditableTextBox;
 class ULightGroupsProbeWidget;
 class ULightGroupsRemoteCallObject;
 
+class ULightGroupsManagerWidget;
+
+UCLASS()
+class ULightGroupsPickerReply : public UObject
+{
+    GENERATED_BODY()
+
+public:
+    TWeakObjectPtr<ULightGroupsManagerWidget> Manager;
+    int32 Slot = INDEX_NONE;
+
+    UFUNCTION()
+    void OnClosed(bool bConfirmed);
+};
+
 UCLASS()
 class ULightGroupsManagerWidget : public UUserWidget
 {
@@ -27,7 +42,7 @@ public:
     void SelectPreset(int32 Index);
     void ToggleNightMode();
     void ToggleStandby();
-    void OpenPresetEditor(int32 PresetSlot, FLinearColor InitialColor);
+    void OpenPresetEditor(int32 PresetSlot);
     void CancelEdit();
     void SetIntensity(float Value);
 
@@ -37,7 +52,8 @@ protected:
     void ReleaseSlateResources(bool bReleaseChildren) override;
 
 private:
-    enum class EGroupOperation { Save, Delete, Preset };
+    friend class ULightGroupsPickerReply;
+    enum class EGroupOperation { Save, Delete };
     ALightGroupsRuntimeSubsystem* GetRuntime() const;
     ALightGroupsProbeState* GetState() const;
     ULightGroupsRemoteCallObject* GetRemote() const;
@@ -52,8 +68,7 @@ private:
     void OpenDeleteConfirmation();
     UFUNCTION()
     void OnDeletePopupClosed(bool bConfirmed);
-    UFUNCTION()
-    void OnColorPopupClosed(bool bConfirmed);
+    void OnColorPopupClosed(const ULightGroupsPickerReply& Reply, bool bConfirmed);
     void NotifyDraftChanged();
 
     TSharedPtr<SVerticalBox> GroupRows;
@@ -63,9 +78,8 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UFGPopupWidgetContent> ColorPopup;
     bool bColorConfirmLabelSet = false;
-    bool bColorPopupTargetsDraft = false;
-    int32 PendingPresetSlot = INDEX_NONE;
-    FLinearColor OriginalPresetColor;
+    UPROPERTY(Transient)
+    TObjectPtr<ULightGroupsPickerReply> PickerReply;
     FLightGroupsSavedGroup Draft;
     FText Error;
     int32 EditingId = INDEX_NONE;

@@ -7,7 +7,6 @@
 #include "Containers/StringConv.h"
 #include "Engine/World.h"
 #include "FGBlueprintFunctionLibrary.h"
-#include "FGGameState.h"
 #include "FGHUDBase.h"
 #include "FGPlayerController.h"
 #include "FGPopupWidgetContent.h"
@@ -181,14 +180,23 @@ void ULightGroupsManagerWidget::ToggleStandby()
     Draft.bEnabled = !Draft.bEnabled;
 }
 
-void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor InitialColor)
+void ULightGroupsPickerReply::OnClosed(bool bConfirmed)
+{
+    if (ULightGroupsManagerWidget* Widget = Manager.Get())
+    {
+        Widget->OnColorPopupClosed(*this, bConfirmed);
+    }
+}
+
+void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot)
 {
     APlayerController* Player = GetOwningPlayer();
     if (!Player && GetWorld())
     {
         Player = GetWorld()->GetFirstPlayerController();
     }
-    if (!Player || ColorPopup || !GetDraft() || !CanEditGroups() || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
+    if (!Player || ColorPopup || !GetDraft() || !CanEditGroups() || PendingReply.IsValid()
+        || !FLightGroupsPalette::IsValidSlot(PresetSlot) || UFGBlueprintFunctionLibrary::HasActivePopup(Player))
     {
         return;
     }
@@ -204,22 +212,28 @@ void ULightGroupsManagerWidget::OpenPresetEditor(int32 PresetSlot, FLinearColor 
     if (ColorPopup)
     {
         bColorConfirmLabelSet = false;
-        bColorPopupTargetsDraft = true;
-        PendingPresetSlot = PresetSlot;
-        OriginalPresetColor = InitialColor;
-        *StartColor->ContainerPtrToValuePtr<FLinearColor>(ColorPopup) = InitialColor;
+        PickerReply = NewObject<ULightGroupsPickerReply>(this);
+        PickerReply->Manager = this;
+        PickerReply->Slot = PresetSlot;
+        *StartColor->ContainerPtrToValuePtr<FLinearColor>(ColorPopup) = Draft.Palette[PresetSlot];
         FPopupClosed OnClosed;
-        OnClosed.BindDynamic(this, &ULightGroupsManagerWidget::OnColorPopupClosed);
+        OnClosed.BindDynamic(PickerReply.Get(), &ULightGroupsPickerReply::OnClosed);
         UFGBlueprintFunctionLibrary::AddPopupWithContent(Player, LOCTEXT("SelectColor", "Select Color"), FText::GetEmpty(),
             OnClosed, ColorPopup, EKeys::Invalid, PID_OK_CANCEL, this);
     }
 }
 
-void ULightGroupsManagerWidget::OnColorPopupClosed(bool bConfirmed)
+void ULightGroupsManagerWidget::OnColorPopupClosed(const ULightGroupsPickerReply& Reply, bool bConfirmed)
 {
+    if (PickerReply.Get() != &Reply)
+    {
+        return;
+    }
+    const int32 PresetSlot = Reply.Slot;
+    PickerReply = nullptr;
     UFGPopupWidgetContent* Popup = ColorPopup;
     ColorPopup = nullptr;
-    if (!bConfirmed || !Popup || !GetDraft() || !bColorPopupTargetsDraft)
+    if (!bConfirmed || !Popup || !GetDraft())
     {
         return;
     }
@@ -234,22 +248,8 @@ void ULightGroupsManagerWidget::OnColorPopupClosed(bool bConfirmed)
                 FStructOnScope Data(GetColor);
                 Popup->ProcessEvent(GetColor, Data.GetStructMemory());
                 const FLinearColor Color = *Result->ContainerPtrToValuePtr<FLinearColor>(Data.GetStructMemory());
-                if (ULightGroupsRemoteCallObject* Remote = GetRemote())
-                {
-                    const int64 Id = BeginRemoteOperation(*Remote, EGroupOperation::Preset);
-                    Remote->Server_SetPreset(Id, PendingPresetSlot, OriginalPresetColor, Color);
-                }
-                else if (UWorld* World = GetWorld(); World && World->GetNetMode() != NM_Client)
-                {
-                    if (AFGGameState* State = World->GetGameState<AFGGameState>())
-                    {
-                        State->Server_SetBuildableLightColorSlot(static_cast<uint8>(PendingPresetSlot), Color);
-                    }
-                }
-                else
-                {
-                    Error = LOCTEXT("Unavailable", "Light Groups is unavailable in this world.");
-                }
+                Draft.Palette[PresetSlot] = Color;
+                NotifyDraftChanged();
                 return;
             }
         }
@@ -321,6 +321,7 @@ void ULightGroupsManagerWidget::BeginEdit(int32 GroupId)
     }
     FLightGroupsSavedGroup NewDraft;
     NewDraft.Preset = 0;
+    NewDraft.Palette = FLightGroupsPalette::FactoryDefaults();
     LoadDraft(GroupId, Group ? *Group : NewDraft);
 }
 
@@ -328,6 +329,7 @@ void ULightGroupsManagerWidget::LoadDraft(int32 GroupId, const FLightGroupsSaved
 {
     EditingId = GroupId;
     Draft = Group;
+    Error = FText::GetEmpty();
     if (NameField)
     {
         TGuardValue<bool> Updating(bUpdatingNameField, true);
@@ -484,7 +486,7 @@ void ULightGroupsManagerWidget::CancelEdit()
 {
     ClearRemoteOperation();
     EditingId = INDEX_NONE;
-    bColorPopupTargetsDraft = false;
+    PickerReply = nullptr;
     const bool bDeleting = DeletingId != INDEX_NONE;
     DeletingId = INDEX_NONE;
     if (ColorPopup || bDeleting)

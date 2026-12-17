@@ -59,8 +59,6 @@ private:
     void RemoveManagerTab();
     void EnterManager();
     void LeaveManager();
-    UFUNCTION()
-    void OnDraftPaletteChanged();
     void SyncDraftPresentation();
     bool CanChangeDraftControls() const;
     void OnDraftNightOnlyClicked();

@@ -2,21 +2,70 @@
 
 #include "Buildables/FGBuildableLightSource.h"
 #include "Engine/World.h"
+#include "FGBuildableLightSettings.h"
 #include "FGBuildableSubsystem.h"
+#include "FGGameState.h"
 #include "LightGroupsRuntimeSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "Subsystem/SubsystemActorManager.h"
 #include "TimerManager.h"
+#include "UObject/UnrealType.h"
 
 #define LOCTEXT_NAMESPACE "LightGroupsState"
 
 TMulticastDelegate<void(UWorld&)> ALightGroupsProbeState::OnRemoteStateChanged;
 
+namespace
+{
+    TMap<TWeakObjectPtr<UWorld>, TWeakObjectPtr<AFGGameState>> LoadedWorldPalettes;
+
+    bool IsFiniteRGB(const FLinearColor& Color)
+    {
+        return FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) && FMath::IsFinite(Color.B);
+    }
+
+    bool IsFiniteColor(const FLinearColor& Color)
+    {
+        return IsFiniteRGB(Color) && FMath::IsFinite(Color.A);
+    }
+}
+
+const FLinearColor& FLightGroupsPalette::operator[](int32 Slot) const
+{
+    const FLinearColor* const Slots[] = {&Slot0, &Slot1, &Slot2, &Slot3, &Slot4, &Slot5, &Slot6};
+    check(IsValidSlot(Slot));
+    return *Slots[Slot];
+}
+
+FLinearColor& FLightGroupsPalette::operator[](int32 Slot)
+{
+    return const_cast<FLinearColor&>(AsConst(*this)[Slot]);
+}
+
+TArray<FLinearColor> FLightGroupsPalette::ToArray() const
+{
+    return {Slot0, Slot1, Slot2, Slot3, Slot4, Slot5, Slot6};
+}
+
+FLightGroupsPalette FLightGroupsPalette::FactoryDefaults()
+{
+    const TArray<FLinearColor>& Colors = UFGBuildableLightSettings::Get()->mDefaultColorSlots;
+    FLightGroupsPalette Palette;
+    if (ensure(Colors.Num() == NumSlots))
+    {
+        for (int32 Slot = 0; Slot < NumSlots; ++Slot)
+        {
+            Palette[Slot] = Colors[Slot];
+        }
+    }
+    return Palette;
+}
+
 const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeState::DefaultGroups()
 {
     static const TMap<int32, FLightGroupsSavedGroup> Defaults{
-        {1, {TEXT("Group A"), FLinearColor::White, 1, 0.30f}},
-        {2, {TEXT("Group B"), FLinearColor::White, 4, 0.45f}}
+        {1, {TEXT("Group A"), FLinearColor::White, 1, 0.30f, true, false, FLightGroupsPalette::FactoryDefaults()}},
+        {2, {TEXT("Group B"), FLinearColor::White, 4, 0.45f, true, false, FLightGroupsPalette::FactoryDefaults()}}
     };
     return Defaults;
 }
@@ -60,7 +109,6 @@ void ALightGroupsProbeState::PublishRemoteState()
     {
         return;
     }
-    MigrateLegacyPresets();
     TMap<int32, int32> MemberCounts;
     RemoteState.Memberships.Reset(LoadedMembers.Num());
     for (const auto& [Path, Membership] : Memberships)
@@ -85,56 +133,190 @@ void ALightGroupsProbeState::PublishRemoteState()
 
 void ALightGroupsProbeState::OnRep_RemoteState()
 {
+    auto PreviousMembers = MoveTemp(RemoteMembers);
+    RemoteMembers.Reset();
+    const auto PreviousGroups = MoveTemp(Groups);
     Groups.Reset();
     for (const FLightGroupsReplicatedGroup& Group : RemoteState.Groups)
     {
         Groups.Add(Group.Id, Group.Settings);
     }
+    for (const FLightGroupsReplicatedMembership& Member : RemoteState.Memberships)
+    {
+        if (Member.Fixture)
+        {
+            RemoteMembers.Add(Member.Fixture.Get(), {ELightGroupsProbeGroup::None, Member.GroupId, Member.bGroupApplied});
+        }
+    }
+    for (const auto& [Fixture, Member] : RemoteMembers)
+    {
+        const FLightGroupsSavedMembership Previous = PreviousMembers.FindRef(Fixture);
+        const FLightGroupsSavedGroup* Before = Previous.bGroupApplied ? PreviousGroups.Find(Previous.GroupId) : nullptr;
+        const FLightGroupsSavedGroup* After = Member.bGroupApplied ? Groups.Find(Member.GroupId) : nullptr;
+        const bool bColorChanged = Before && After ? !After->HasSameSelectedColor(*Before) : Before != After;
+        if (AFGBuildableLightSource* Light = Fixture.Get(); Light && bColorChanged)
+        {
+            ALightGroupsRuntimeSubsystem::RefreshFixtureColor(*Light);
+        }
+        PreviousMembers.Remove(Fixture);
+    }
+    for (const auto& [Fixture, Member] : PreviousMembers)
+    {
+        if (AFGBuildableLightSource* Light = Fixture.Get(); Light && Member.bGroupApplied)
+        {
+            ALightGroupsRuntimeSubsystem::RefreshFixtureColor(*Light);
+        }
+    }
     OnRemoteStateChanged.Broadcast(*GetWorld());
 }
 
-const TMap<int32, FLightGroupsSavedGroup>& ALightGroupsProbeState::GetGroups()
+void ALightGroupsProbeState::MarkWorldPaletteLoaded(AFGGameState& GameState)
 {
-    MigrateLegacyPresets();
-    return Groups;
+    UWorld* World = GameState.GetWorld();
+    if (!World || !GameState.HasAuthority() || World->GetGameState() != &GameState)
+    {
+        return;
+    }
+    for (auto It = LoadedWorldPalettes.CreateIterator(); It; ++It)
+    {
+        if (!It.Key().IsValid() || !It.Value().IsValid())
+        {
+            It.RemoveCurrent();
+        }
+    }
+    LoadedWorldPalettes.Add(World, &GameState);
+    if (ALightGroupsProbeState* State = Find(*World); State && State->HasActorBegunPlay())
+    {
+        State->TryMigratePalette();
+    }
 }
 
-void ALightGroupsProbeState::MigrateLegacyPresets()
+void ALightGroupsProbeState::BeginPlay()
 {
-    if (!bLegacyPresetsPending || !CanEditSavedState())
+    Super::BeginPlay();
+    if (!HasAuthority())
     {
         return;
     }
-    AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld());
-    const TArray<FLinearColor> Palette = Buildables ? Buildables->GetBuildableLightColorSlots() : TArray<FLinearColor>();
-    if (Palette.IsEmpty())
+    if (!bLoadedSavedState)
     {
-        return;
+        SchemaVersion = CurrentSchemaVersion;
     }
-    for (auto& [Id, Group] : Groups)
+    else if (SchemaVersion == 1 || SchemaVersion == 2)
     {
-        if (Group.Preset != INDEX_NONE)
+        if (AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld()))
         {
-            continue;
+            Buildables->mOnBuildableLightColorSlotsUpdated.AddUniqueDynamic(this, &ALightGroupsProbeState::TryMigratePalette);
         }
-        Group.Preset = 0;
-        float Nearest = TNumericLimits<float>::Max();
-        for (int32 Slot = 0; Slot < FMath::Min(Palette.Num(), 7); ++Slot)
+        TryMigratePalette();
+    }
+}
+
+void ALightGroupsProbeState::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(GetWorld()))
+    {
+        Buildables->mOnBuildableLightColorSlotsUpdated.RemoveDynamic(this, &ALightGroupsProbeState::TryMigratePalette);
+    }
+    Super::EndPlay(Reason);
+}
+
+void ALightGroupsProbeState::TryMigratePalette()
+{
+    UWorld* World = GetWorld();
+    if (!World || World->bIsTearingDown || !HasAuthority() || bMigrationBlocked
+        || (SchemaVersion != 1 && SchemaVersion != 2))
+    {
+        return;
+    }
+    AFGBuildableSubsystem* Buildables = AFGBuildableSubsystem::Get(World);
+    TArray<FLinearColor> Colors;
+    if (!Groups.IsEmpty())
+    {
+        AFGGameState* GameState = World->GetGameState<AFGGameState>();
+        if (!Buildables || !GameState || LoadedWorldPalettes.FindRef(World).Get() != GameState)
         {
-            const FLinearColor& Color = Palette[Slot];
-            const float Distance = FMath::Square(Color.R - Group.Color.R)
-                + FMath::Square(Color.G - Group.Color.G) + FMath::Square(Color.B - Group.Color.B);
-            if (Distance < Nearest)
+            return;
+        }
+        const FArrayProperty* Property = FindFProperty<FArrayProperty>(AFGGameState::StaticClass(),
+            TEXT("mBuildableLightColorSlots"));
+        const FStructProperty* Entry = Property ? CastField<FStructProperty>(Property->Inner) : nullptr;
+        const TArray<FLinearColor>* Saved = Entry && Entry->Struct == TBaseStructure<FLinearColor>::Get()
+            ? Property->ContainerPtrToValuePtr<TArray<FLinearColor>>(GameState) : nullptr;
+        Colors = Buildables->GetBuildableLightColorSlots();
+        if (!Saved || Colors.Num() != FLightGroupsPalette::NumSlots
+            || Colors.ContainsByPredicate([](const FLinearColor& Color) { return !IsFiniteColor(Color); })
+            || Colors != *Saved)
+        {
+            UE_LOG(LogLightGroups, Warning, TEXT("Light Groups migration is waiting for seven valid saved world colors"));
+            return;
+        }
+    }
+
+    auto ConvertedGroups = Groups;
+    for (auto& [Id, Group] : ConvertedGroups)
+    {
+        if (Group.Preset == INDEX_NONE && IsFiniteRGB(Group.Color))
+        {
+            double Nearest = TNumericLimits<double>::Max();
+            for (int32 Slot = 0; Slot < Colors.Num(); ++Slot)
             {
-                Nearest = Distance;
-                Group.Preset = Slot;
+                const FLinearColor& Color = Colors[Slot];
+                const double Distance = FMath::Square(double(Color.R) - Group.Color.R)
+                    + FMath::Square(double(Color.G) - Group.Color.G) + FMath::Square(double(Color.B) - Group.Color.B);
+                if (Distance < Nearest)
+                {
+                    Nearest = Distance;
+                    Group.Preset = Slot;
+                }
             }
         }
-        UE_LOG(LogLightGroups, Display, TEXT("Migrated group %d from legacy color %s to live preset slot %d"),
-            Id, *Group.Color.ToString(), Group.Preset);
-        Group.Color = FLinearColor::White;
+        if (!FLightGroupsPalette::IsValidSlot(Group.Preset))
+        {
+            bMigrationBlocked = true;
+            UE_LOG(LogLightGroups, Warning, TEXT("Light Groups migration stopped: group %d has no valid color selection"), Id);
+            return;
+        }
+        for (int32 Slot = 0; Slot < Colors.Num(); ++Slot)
+        {
+            Group.Palette[Slot] = Colors[Slot];
+        }
+        if (FMath::IsFinite(Group.Intensity))
+        {
+            Group.Intensity = FMath::Max(Group.Intensity, FLightGroupsSavedGroup::MinIntensity);
+        }
     }
-    bLegacyPresetsPending = false;
+
+    for (auto& [Path, Member] : Memberships)
+    {
+        if (Member.GroupId == 0 && Member.Group != ELightGroupsProbeGroup::None)
+        {
+            Member.GroupId = static_cast<int32>(Member.Group);
+        }
+        Member.Group = ELightGroupsProbeGroup::None;
+    }
+    Groups = MoveTemp(ConvertedGroups);
+    SchemaVersion = CurrentSchemaVersion;
+    if (Buildables)
+    {
+        Buildables->mOnBuildableLightColorSlotsUpdated.RemoveDynamic(this, &ALightGroupsProbeState::TryMigratePalette);
+    }
+    if (ALightGroupsRuntimeSubsystem* Runtime = ALightGroupsRuntimeSubsystem::Find(*World))
+    {
+        Runtime->QueueMembershipRestore();
+    }
+    OnRemoteStateChanged.Broadcast(*World);
+    UE_LOG(LogLightGroups, Display, TEXT("Migrated %d light groups to save schema %d"), Groups.Num(), SchemaVersion);
+}
+
+const FLightGroupsSavedGroup* ALightGroupsProbeState::FindControllingGroup(const AFGBuildableLightSource& Fixture) const
+{
+    if (HasAuthority() ? !CanEditSavedState() : !HasRemoteState())
+    {
+        return nullptr;
+    }
+    const FLightGroupsSavedMembership Member = GetFixtureMembership(Fixture);
+    return Member.bGroupApplied ? Groups.Find(Member.GroupId) : nullptr;
 }
 
 FLightGroupsSavedMembership ALightGroupsProbeState::GetFixtureMembership(const AFGBuildableLightSource& Fixture) const
@@ -143,10 +325,7 @@ FLightGroupsSavedMembership ALightGroupsProbeState::GetFixtureMembership(const A
     {
         return Memberships.FindRef(Fixture.GetPathName());
     }
-    const FLightGroupsReplicatedMembership* Member = RemoteState.Memberships.FindByPredicate(
-        [&Fixture](const FLightGroupsReplicatedMembership& Entry) { return Entry.Fixture == &Fixture; });
-    return Member ? FLightGroupsSavedMembership{ELightGroupsProbeGroup::None, Member->GroupId, Member->bGroupApplied}
-        : FLightGroupsSavedMembership{};
+    return RemoteMembers.FindRef(const_cast<AFGBuildableLightSource*>(&Fixture));
 }
 
 void ALightGroupsProbeState::SetMembership(AFGBuildableLightSource& Fixture, const FLightGroupsSavedMembership& Membership)
@@ -212,6 +391,11 @@ bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Gr
         Error = LOCTEXT("MissingGroup", "This group is no longer available.");
         return false;
     }
+    if (Existing && Group.Revision != Existing->Revision)
+    {
+        Error = LOCTEXT("StaleGroup", "This group changed. Select it again to load the latest settings before editing.");
+        return false;
+    }
     Group.Name.TrimStartAndEndInline();
     const bool bNameChanged = !Existing || !Group.Name.Equals(Existing->Name, ESearchCase::CaseSensitive);
     if (Group.Name.IsEmpty() || (bNameChanged && Group.Name.Len() > FLightGroupsSavedGroup::MaxNameLength)
@@ -231,10 +415,26 @@ bool ALightGroupsProbeState::SaveGroup(int32& GroupId, FLightGroupsSavedGroup Gr
     }
     if (!FMath::IsFinite(Group.Intensity) || Group.Intensity < FLightGroupsSavedGroup::MinIntensity
         || Group.Intensity > FLightGroupsSavedGroup::MaxIntensity
-        || Group.Preset < 0 || Group.Preset > 6)
+        || !FLightGroupsPalette::IsValidSlot(Group.Preset))
     {
         Error = LOCTEXT("InvalidSettings", "Enter valid color and brightness settings.");
         return false;
+    }
+    const FLightGroupsPalette Baseline = Existing ? Existing->Palette : FLightGroupsPalette::FactoryDefaults();
+    for (int32 Slot = 0; Slot < FLightGroupsPalette::NumSlots; ++Slot)
+    {
+        FLinearColor& Color = Group.Palette[Slot];
+        const bool bChanged = Color != Baseline[Slot];
+        if (!IsFiniteColor(Color) || (bChanged
+            && (FMath::Min3(Color.R, Color.G, Color.B) < 0.f || FMath::Max3(Color.R, Color.G, Color.B) > 1.f)))
+        {
+            Error = LOCTEXT("InvalidPalette", "Enter valid preset colors.");
+            return false;
+        }
+        if (bChanged)
+        {
+            Color.A = 1.f;
+        }
     }
     Group.Revision = Existing ? Existing->Revision + 1 : 1;
     Group.Color = FLinearColor::White;
@@ -284,39 +484,16 @@ bool ALightGroupsProbeState::ShouldSave_Implementation() const
 
 void ALightGroupsProbeState::PreSaveGame_Implementation(int32, int32)
 {
-    MigrateLegacyPresets();
     UE_LOG(LogLightGroups, Display, TEXT("Saving fixture memberships: schema=%d count=%d"),
         SchemaVersion, Memberships.Num());
 }
 
 void ALightGroupsProbeState::PostLoadGame_Implementation(int32, int32)
 {
-    if (SchemaVersion == 1 || SchemaVersion == CurrentSchemaVersion)
-    {
-        for (auto& Entry : Memberships)
-        {
-            if (Entry.Value.GroupId == 0 && Entry.Value.Group != ELightGroupsProbeGroup::None)
-            {
-                Entry.Value.GroupId = static_cast<int32>(Entry.Value.Group);
-            }
-            Entry.Value.Group = ELightGroupsProbeGroup::None;
-        }
-        for (auto& Entry : Groups)
-        {
-            float& Intensity = Entry.Value.Intensity;
-            if (FMath::IsFinite(Intensity) && Intensity < FLightGroupsSavedGroup::MinIntensity)
-            {
-                UE_LOG(LogLightGroups, Display, TEXT("Raised old group %d intensity from %.3f to the native minimum"),
-                    Entry.Key, Intensity);
-                Intensity = FLightGroupsSavedGroup::MinIntensity;
-            }
-        }
-        SchemaVersion = CurrentSchemaVersion;
-        bLegacyPresetsPending = true;
-    }
+    bLoadedSavedState = true;
     UE_LOG(LogLightGroups, Display, TEXT("Loaded fixture memberships: schema=%d count=%d"),
         SchemaVersion, Memberships.Num());
-    if (SchemaVersion != CurrentSchemaVersion)
+    if (SchemaVersion != 1 && SchemaVersion != 2 && SchemaVersion != CurrentSchemaVersion)
     {
         UE_LOG(LogLightGroups, Warning, TEXT("Unsupported Light Groups save schema %d; saved state editing is disabled"), SchemaVersion);
     }
